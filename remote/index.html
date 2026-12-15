@@ -382,7 +382,11 @@ async function castStart() {
   dc = p.createDataChannel("ctl", { ordered: true });
   p.ontrack = e => {
     try { e.receiver.playoutDelayHint = 0; e.receiver.jitterBufferTarget = 0; } catch (x) {}   // play as soon as a frame is here
-    $("vid").srcObject = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]); $("scrOv").classList.add("hide");
+    const v = $("vid"); v.muted = true; v.srcObject = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]); $("scrOv").classList.add("hide");
+    // some web views (Telegram on iPhone) do not start a stream by themselves: start it, else ask for one tap
+    const go = () => v.play().then(() => $("scrOv").classList.add("hide")).catch(() => { $("scrOv").textContent = "▶"; $("scrOv").classList.remove("hide"); });
+    go(); v.onloadedmetadata = go;
+    $("scr").addEventListener("click", () => { if (v.paused) go(); });
   };
   p.onconnectionstatechange = () => { if (pc !== p) return; if (p.connectionState === "failed" || p.connectionState === "closed") { castStop(); $("castInfo").textContent = t.castFail; } };
   await p.setLocalDescription(await p.createOffer());
@@ -393,7 +397,7 @@ async function castStart() {
   if (!r || !r.sdp) { castStop(); $("castInfo").textContent = r && r.error ? r.error : t.castFail; return; }
   await p.setRemoteDescription({ type: "answer", sdp: r.sdp });
   statTimer = setInterval(async () => {
-    if (!pc) return; const st = await pc.getStats(); st.forEach(s => { if (s.type === "inbound-rtp" && s.kind === "video") $("castInfo").textContent = `${s.frameWidth || "?"}×${s.frameHeight || "?"} · ${Math.round(s.framesPerSecond || 0)} fps`; });
+    if (!pc) return; const st = await pc.getStats(); st.forEach(s => { if (s.type === "inbound-rtp" && s.kind === "video") $("castInfo").textContent = `${s.frameWidth || "?"}×${s.frameHeight || "?"} · ${Math.round(s.framesPerSecond || 0)} fps · ${s.framesDecoded || 0}/${s.framesReceived || 0} · ${Math.round((s.bytesReceived || 0) / 1024)} KB`; });
   }, 1000);
 }
 $("castGo").onclick = () => pc ? castStop() : castStart();
