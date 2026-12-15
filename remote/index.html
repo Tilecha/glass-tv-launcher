@@ -67,6 +67,11 @@
   .screen video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
   .screen .ov { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:14px; text-align:center; padding:12px; pointer-events:none; }
   .screen:fullscreen { border-radius:0; border:0; aspect-ratio:auto; width:100vw; height:100vh; }
+  /* own full screen: works in Telegram, where the browser full-screen call is refused */
+  .screen.full { position:fixed; left:0; top:0; width:100vw; height:100vh; height:100dvh; aspect-ratio:auto; border-radius:0; border:0; z-index:1000; }
+  .screen.full.rot { width:100vh; width:100dvh; height:100vw; left:50%; top:50%; transform:translate(-50%,-50%) rotate(90deg); }
+  .fsx { position:fixed; right:12px; top:12px; z-index:1001; width:40px; height:40px; border-radius:20px; border:1px solid var(--rim); background:rgba(0,0,0,.45); color:#fff; font-size:18px; display:none; }
+  .fsx.on { display:block; }
   .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
   .btns .chip { flex:1; text-align:center; }
   .pw { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:12px; }
@@ -158,12 +163,12 @@ const T = {
   uk: { tbCast:"Екран", tCast:"Екран телевізора", scrOv:"Натисни «Показати екран». Потім тапай і гортай просто по картинці.", castGo:"Показати екран", tPower:"Живлення", pwOff:"Екран вимк", pwOn:"Екран увімк", pwSleep:"Сон",
         castStop:"Зупинити", castWait:"Підключаюсь…", castFail:"Не вдалося показати екран", sleepQ:"Повний сон: після нього телевізор не буде на зв'язку, увімкнути можна лише пультом. Далі?", heard:"Почув: ", rec:"Говори… натисни ще раз, щоб надіслати", noMic:"Немає доступу до мікрофона", tTg:"Відкрити в Telegram", sub:"Керування телевізором", tTv:"Телевізори", tEmpty:"Поки немає жодного телевізора.<br>На телевізорі: Налаштування лаунчера → «Керування з телефона» → «Показати QR-код».", scan:"Додати телевізор",
         tbAi:"ШІ", tbPad:"Пульт", tbApps:"Застосунки", tAsk:"Попроси ШІ", tHint:"Наприклад: «увімкни Наруто», «зроби гучніше», «що зараз іде?»", tPad:"Пульт", tApps:"Застосунки", tAdd:"Додати телевізор", tDel:"Видалити вибраний",
-        ask:"Увімкни наступну серію…", typeIn:"Текст у поле на екрані", online:"на зв'язку", now:"зараз: ", off:"не відповідає (увімкнений? є інтернет?)", wait:"Думаю…", added:"Телевізор додано", bad:"Це не QR-код Glass", delq:"Видалити цей телевізор з телефона?" },
+        ask:"Увімкни наступну серію…", typeIn:"Текст у поле на екрані", online:"на зв'язку", now:"зараз: ", off:"не відповідає (увімкнений? є інтернет?)", quota:"сервер зв'язку ntfy.sh: денний ліміт повідомлень з цієї мережі вичерпано, завтра запрацює знову", wait:"Думаю…", added:"Телевізор додано", bad:"Це не QR-код Glass", delq:"Видалити цей телевізор з телефона?" },
   en: { tbCast:"Screen", tCast:"TV screen", scrOv:"Tap «Show screen». Then tap and swipe right on the picture.", castGo:"Show screen", tPower:"Power", pwOff:"Screen off", pwOn:"Screen on", pwSleep:"Sleep",
         castStop:"Stop", castWait:"Connecting…", castFail:"Could not show the screen", sleepQ:"Full sleep: the TV goes offline and only the remote can wake it. Continue?", heard:"Heard: ", rec:"Speak… tap again to send", noMic:"No microphone access", tTg:"Open in Telegram", sub:"TV control", tTv:"TVs", tEmpty:"No TVs yet.<br>On the TV: Launcher settings → «Phone control» → «Show QR code».", scan:"Add a TV",
         tbAi:"AI", tbPad:"Remote", tbApps:"Apps", tAsk:"Ask the AI", tHint:"E.g. «play Naruto», «louder», «what's on now?»", tPad:"Remote", tApps:"Apps", tAdd:"Add a TV", tDel:"Remove selected",
-        ask:"Play the next episode…", typeIn:"Text into the field on screen", online:"online", now:"now: ", off:"no answer (is it on? online?)", wait:"Thinking…", added:"TV added", bad:"This is not a Glass QR code", delq:"Remove this TV from the phone?" },
-  ru: { castStop:"Остановить", castWait:"Подключаюсь…", castFail:"Не удалось показать экран", sleepQ:"Полный сон: после него телевизор не будет на связи, включить можно только пультом. Дальше?", heard:"Услышал: ", rec:"Говори… нажми ещё раз, чтобы отправить", noMic:"Нет доступа к микрофону", online:"на связи", now:"сейчас: ", off:"не отвечает (включён? есть интернет?)", wait:"Думаю…", added:"Телевизор добавлен", bad:"Это не QR-код Glass", delq:"Удалить этот телевизор с телефона?" }
+        ask:"Play the next episode…", typeIn:"Text into the field on screen", online:"online", now:"now: ", off:"no answer (is it on? online?)", quota:"relay ntfy.sh: the daily message limit for this network is used up, it works again tomorrow", wait:"Thinking…", added:"TV added", bad:"This is not a Glass QR code", delq:"Remove this TV from the phone?" },
+  ru: { quota:"сервер связи ntfy.sh: дневной лимит сообщений из этой сети исчерпан, завтра заработает снова", castStop:"Остановить", castWait:"Подключаюсь…", castFail:"Не удалось показать экран", sleepQ:"Полный сон: после него телевизор не будет на связи, включить можно только пультом. Дальше?", heard:"Услышал: ", rec:"Говори… нажми ещё раз, чтобы отправить", noMic:"Нет доступа к микрофону", online:"на связи", now:"сейчас: ", off:"не отвечает (включён? есть интернет?)", wait:"Думаю…", added:"Телевизор добавлен", bad:"Это не QR-код Glass", delq:"Удалить этот телевизор с телефона?" }
 };
 const t = Object.assign({}, T.ru, T[lang] || {});
 if (T[lang] && lang !== "ru") for (const [id, v] of Object.entries(T[lang])) { const el = document.getElementById(id); if (el) { if (el.tagName === "INPUT") el.placeholder = v; else el.innerHTML = v; } }
@@ -193,18 +198,77 @@ async function open(tv, s) { try { const b = b64u.dec(s.trim()); let pt = new Ui
 // ---------- transport ----------
 let tvs = [], cur = 0, es = null;
 const waiting = {};
-function listen(tv) {
-  if (es) es.close();
-  es = new EventSource(RELAY + tv.t + "/sse");
-  es.onmessage = async ev => { const e = JSON.parse(ev.data); if (e.event !== "message") return; const m = await open(tv, e.message); if (!m || m.from !== "tv") return; const w = waiting[m.re]; if (w) { delete waiting[m.re]; w(m); } };
+// Main channel: two public MQTT brokers over WebSocket at once (no daily quota). ntfy.sh (about 250 messages
+// a day per network) is used only for TVs with an older Glass that does not speak MQTT yet.
+const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
+let links = [];
+function mqttLink(url, topic, onMsg) {
+  const L = { ws: null, ok: false, dead: false, buf: new Uint8Array(0), ping: null };
+  const enc = new TextEncoder();
+  const str = s => { const b = enc.encode(s); const o = new Uint8Array(2 + b.length); o[0] = b.length >> 8; o[1] = b.length & 255; o.set(b, 2); return o; };
+  const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; a.forEach(x => { o.set(x, i); i += x.length; }); return o; };
+  const pkt = (type, body) => { const h = [type]; let n = body.length; do { let d = n % 128; n = Math.floor(n / 128); if (n > 0) d |= 128; h.push(d); } while (n > 0); return cat(new Uint8Array(h), body); };
+  L.publish = payload => { if (!L.ok) return false; try { L.ws.send(pkt(0x30, cat(str(topic), enc.encode(payload)))); return true; } catch (e) { return false; } };
+  L.close = () => { L.dead = true; clearInterval(L.ping); try { L.ws.close(); } catch (e) {} };
+  function connect() {
+    if (L.dead) return;
+    const ws = new WebSocket(url, "mqtt"); ws.binaryType = "arraybuffer"; L.ws = ws; L.buf = new Uint8Array(0);
+    ws.onopen = () => {
+      const cid = "glass-app-" + Math.random().toString(36).slice(2, 10);
+      ws.send(pkt(0x10, cat(str("MQTT"), new Uint8Array([4, 2, 0, 60]), str(cid))));
+      ws.send(pkt(0x82, cat(new Uint8Array([0, 1]), str(topic), new Uint8Array([0]))));
+      clearInterval(L.ping); L.ping = setInterval(() => { try { ws.send(new Uint8Array([0xC0, 0])); } catch (e) {} }, 30000);
+    };
+    ws.onmessage = ev => {
+      L.buf = cat(L.buf, new Uint8Array(ev.data));
+      while (L.buf.length >= 2) {
+        let len = 0, mul = 1, i = 1, d;
+        do { if (i >= L.buf.length) return; d = L.buf[i++]; len += (d & 127) * mul; mul *= 128; } while (d & 128);
+        if (L.buf.length < i + len) return;
+        const h = L.buf[0], body = L.buf.slice(i, i + len); L.buf = L.buf.slice(i + len);
+        if (h >> 4 === 2) L.ok = body[1] === 0;
+        else if (h >> 4 === 3) { const tl = (body[0] << 8) | body[1]; let p = 2 + tl; if ((h >> 1) & 3) p += 2; onMsg(new TextDecoder().decode(body.slice(p))); }
+      }
+    };
+    ws.onclose = () => { L.ok = false; clearInterval(L.ping); if (!L.dead) setTimeout(connect, 3000); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  }
+  connect(); return L;
 }
+async function onSealed(tv, s) { const m = await open(tv, s); if (!m || m.from !== "tv") return; const w = waiting[m.re]; if (w) { delete waiting[m.re]; w(m); } }
+function listen(tv) {
+  if (es) es.close(); links.forEach(l => l.close());
+  links = BROKERS.map(u => mqttLink(u, "glass/" + tv.t, s => onSealed(tv, s)));
+  es = new EventSource(RELAY + tv.t + "/sse");
+  es.onmessage = ev => { const e = JSON.parse(ev.data); if (e.event === "message") onSealed(tv, e.message); };
+}
+const mqttReady = () => new Promise(res => { const t0 = Date.now(); const k = () => links.some(l => l.ok) || Date.now() - t0 > 4000 ? res() : setTimeout(k, 100); k(); });
 async function send(cmd, args = {}, timeout = 15000, file = null) {
   const tv = tvs[cur]; if (!tv) return null;
   const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const p = new Promise(res => { waiting[id] = res; setTimeout(() => { if (waiting[id]) { delete waiting[id]; res(null); } }, timeout); });
+  // a TV with a newer Glass (it said "mqtt" in its ping) gets everything through the brokers, voice in pieces
+  let sent = 0;
+  if (tv.mqtt !== false) {
+    await mqttReady();
+    if (file) {
+      const vid = id + "v", CH = 30000, n = Math.ceil(file.length / CH);
+      for (let i = 0; i < n; i++) { const d = btoa(String.fromCharCode(...file.subarray(i * CH, (i + 1) * CH)));
+        const pm = await seal(tv, { from: "app", id: id + "p" + i, ts: Date.now(), cmd: "voice_part", vid, i, n, d }); links.forEach(l => l.publish(pm)); }
+      args = Object.assign({ vid }, args);
+    }
+    const mm = await seal(tv, Object.assign({ from: "app", id, ts: Date.now(), cmd }, args));
+    sent = links.filter(l => l.publish(mm)).length;
+    if (sent && tv.mqtt) return p;   // known to listen there: ntfy is not needed
+    if (file && sent) return p;
+  }
   const msg = await seal(tv, Object.assign({ from: "app", id, ts: Date.now(), cmd }, args));
-  if (file) await fetch(RELAY + tv.t, { method: "PUT", body: await encBytes(tv, file), headers: { "X-Message": msg, "X-Filename": "v.bin" } });
-  else await fetch(RELAY + tv.t, { method: "POST", body: msg });
+  let rs = null;
+  try {
+    if (file) rs = await fetch(RELAY + tv.t, { method: "PUT", body: await encBytes(tv, file), headers: { "X-Message": msg, "X-Filename": "v.bin" } });
+    else rs = await fetch(RELAY + tv.t, { method: "POST", body: msg });
+  } catch (e) {}
+  if (rs && rs.status === 429 && !sent) { delete waiting[id]; $("status").textContent = t.quota; return { error: t.quota }; }
   return p;
 }
 
@@ -222,6 +286,8 @@ async function select() {
   castStop(); listen(tv); $("status").textContent = "…"; $("apps").innerHTML = '<span class="small">…</span>'; appsLoaded = false;
   await new Promise(r => setTimeout(r, 600));   // the subscription has to be open before the TV answers
   const r = await send("ping", {}, 8000);
+  if (r && r.error) { tv.ok = false; renderTvs(); $("status").textContent = r.error; return; }
+  if (r) tv.mqtt = !!r.mqtt;
   tv.ok = !!r;
   // the TV's name can be changed on the TV after pairing: take the one it reports
   if (r && r.name && r.name !== tv.n) { tv.n = String(r.name).slice(0, 30); store.set(tvs.map(x => ({ t: x.t, k: x.k, n: x.n }))); }
@@ -331,14 +397,28 @@ async function castStart() {
   }, 1000);
 }
 $("castGo").onclick = () => pc ? castStop() : castStart();
-$("fs").onclick = () => { const el = $("scr"); try { (el.requestFullscreen || el.webkitRequestFullscreen).call(el); screen.orientation && screen.orientation.lock && screen.orientation.lock("landscape").catch(() => {}); } catch (e) { const v = $("vid"); v.webkitEnterFullscreen && v.webkitEnterFullscreen(); } };
+// full screen: the picture is laid over the whole page (turned sideways while the phone is upright);
+// in Telegram also its own full-screen mode, so its header goes away
+const fsx = document.createElement("button"); fsx.className = "fsx"; fsx.textContent = "✕"; document.body.appendChild(fsx);
+function fsLayout() { const el = $("scr"); el.classList.toggle("rot", el.classList.contains("full") && innerHeight > innerWidth); }
+function fsSet(on) {
+  const el = $("scr"); el.classList.toggle("full", on); fsx.classList.toggle("on", on); document.body.style.overflow = on ? "hidden" : ""; fsLayout();
+  try { if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast("8.0")) { on ? tg.requestFullscreen() : tg.exitFullscreen(); } } catch (e) {}
+}
+$("fs").onclick = () => { haptic(); fsSet(!$("scr").classList.contains("full")); };
+fsx.onclick = () => fsSet(false);
+addEventListener("resize", fsLayout);
+try { tg && tg.onEvent && tg.onEvent("fullscreenChanged", fsLayout); } catch (e) {}
 function ctl(o) { if (dc && dc.readyState === "open") dc.send(JSON.stringify(o)); else send(o.t === "key" ? "key" : "ping", o.t === "key" ? { name: o.name } : {}); }
 document.querySelectorAll("[data-ckey]").forEach(b => b.onclick = () => { haptic(); ctl({ t: "key", name: b.dataset.ckey }); });
 // a point on the element -> a fraction of the TV picture (the video is letterboxed inside the box)
 function frac(ev) {
   const v = $("vid"), r = v.getBoundingClientRect(), vw = v.videoWidth || 16, vh = v.videoHeight || 9;
-  const sc = Math.min(r.width / vw, r.height / vh), w = vw * sc, h = vh * sc, ox = r.left + (r.width - w) / 2, oy = r.top + (r.height - h) / 2;
-  return { x: (ev.clientX - ox) / w, y: (ev.clientY - oy) / h };
+  // point in the video box's own coordinates (the box may be turned 90° in full screen)
+  const W = v.offsetWidth, H = v.offsetHeight, dx = ev.clientX - (r.left + r.width / 2), dy = ev.clientY - (r.top + r.height / 2);
+  const rot = $("scr").classList.contains("rot"), lx = (rot ? dy : dx) + W / 2, ly = (rot ? -dx : dy) + H / 2;
+  const sc = Math.min(W / vw, H / vh), w = vw * sc, h = vh * sc;
+  return { x: (lx - (W - w) / 2) / w, y: (ly - (H - h) / 2) / h };
 }
 let down = null;
 $("scr").addEventListener("pointerdown", e => { if (!pc) return; down = { p: frac(e), cx: e.clientX, cy: e.clientY, t: Date.now() }; e.preventDefault(); });
