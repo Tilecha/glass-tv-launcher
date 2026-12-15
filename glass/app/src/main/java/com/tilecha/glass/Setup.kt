@@ -92,6 +92,28 @@ object Installer {
         }.map { it.packageName to pm.getApplicationLabel(it.applicationInfo).toString() }.sortedBy { it.second }
     }
 
+    /** True once names resolve and a server answers (checked against two different sites). */
+    fun waitNet(ms: Long): Boolean {
+        val until = System.currentTimeMillis() + ms
+        while (true) {
+            for (h in listOf("github.com", "f-droid.org")) try { java.net.InetAddress.getAllByName(h); return true } catch (e: Exception) { }
+            if (System.currentTimeMillis() > until) return false
+            Thread.sleep(3000)
+        }
+    }
+    private fun netError(e: Throwable): Boolean = e is java.net.UnknownHostException || e is java.net.SocketTimeoutException ||
+        e is java.net.ConnectException || e is java.net.NoRouteToHostException || e is javax.net.ssl.SSLException || e is java.net.SocketException ||
+        (e.cause?.let { netError(it) } ?: false)
+    /** A network call, tried again up to 3 times when the network fails (DNS hiccup, Wi-Fi reconnecting). */
+    private fun <T> net(block: () -> T): T {
+        var last: Throwable? = null
+        for (i in 0 until 4) {
+            try { return block() } catch (e: Exception) { if (!netError(e)) throw e; last = e }
+            Thread.sleep(3000L * (i + 1)); waitNet(20_000)
+        }
+        throw last!!
+    }
+
     const val RESERVE = 300L shl 20   // keep this much free on /data
 
     private fun sh(ctx: Context, c: String) = Shell.run(ctx, c) ?: ""
@@ -340,7 +362,7 @@ object Installer {
             val anim = listOf("0", "0.5", "1")[profile]
             sh(ctx, "settings put global window_animation_scale $anim; settings put global transition_animation_scale $anim; settings put global animator_duration_scale $anim")
             sh(ctx, "settings put secure location_mode 0; settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0")
-            sh(ctx, "settings put global ntp_server pool.ntp.org; settings put global private_dns_mode hostname; settings put global private_dns_specifier dns.adguard-dns.com")
+            sh(ctx, "settings put global ntp_server pool.ntp.org")   // the ad-free DNS comes after the downloads (step 4)
             if (sh(ctx, "getprop persist.sys.timezone").trim().let { it.isEmpty() || it.startsWith("GMT") || it.startsWith("Etc") || it == "UTC" })
                 sh(ctx, "service call alarm 3 s16 Europe/Kiev")
         }
@@ -370,7 +392,19 @@ object Installer {
         fun file(f: File): String? = if (adb) Shell.install(ctx, f) else Pkg.install(ctx, listOf(f))
         val dir = File(ctx.cacheDir, "setup").apply { mkdirs() }
         val skipped = mutableListOf<String>()
-        if (canApps) for (a in APPS) {
+        // the network must answer before anything is downloaded (a TV that just joined Wi-Fi, or a private DNS that does not work here)
+        if (canApps && !waitNet(45_000)) {
+            if (adb && sh(ctx, "settings get global private_dns_mode").trim() == "hostname") {
+                sh(ctx, "settings put global private_dns_mode opportunistic")
+                log(L("   DNS не отвечает: вернул обычный", "   DNS не відповідає: повернув звичайний"))
+            }
+            if (!waitNet(45_000)) log(L("   ✗ нет интернета: проверь Wi-Fi и запусти установщик ещё раз", "   ✗ немає інтернету: перевір Wi-Fi і запусти встановлювач ще раз"))
+        }
+        val netFail = mutableListOf<App>()
+        if (canApps) for (pass in 0..1) for (a in (if (pass == 0) APPS else netFail.toList().also {
+            netFail.clear()
+            if (it.isNotEmpty()) { log(L("   повторяю то, что не скачалось из-за сети…", "   повторюю те, що не завантажилося через мережу…")); waitNet(60_000) }
+        })) {
             if (a.pkg !in sel) continue
             if (installed(ctx, a.pkg)) { log("   ✓ ${a.name}"); continue }
             val local = usbFiles.firstOrNull { it == a.pkg || it == "${a.pkg}.apk" }
@@ -384,16 +418,19 @@ object Installer {
                     a.src == "usb" -> { skipped.add(a.name); log(L("   – ${a.name}: нет на флешке, поставлю через Aurora Store в конце", "   – ${a.name}: немає на флешці, поставлю через Aurora Store наприкінці")); continue }
                     else -> {
                         log(L("   ↓ ${a.name}: ищу последнюю версию…", "   ↓ ${a.name}: шукаю останню версію…"))
-                        val u = url(a) ?: throw java.io.IOException(L("не нашёл файл для этого телевизора", "не знайшов файл для цього телевізора"))
+                        val u = net { url(a) } ?: throw java.io.IOException(L("не нашёл файл для этого телевизора", "не знайшов файл для цього телевізора"))
                         val f = File(dir, a.pkg + ".apk")
                         if (freeBytes(ctx) < RESERVE + (40L shl 20)) { skipped.add(a.name); log(L("   – ${a.name}: мало места", "   – ${a.name}: мало місця")); continue }
-                        download(u, f) { pc -> log(L("     скачано $pc%", "     завантажено $pc%")) }
+                        net { download(u, f) { pc -> log(L("     скачано $pc%", "     завантажено $pc%")) } }
                         if (freeBytes(ctx) < RESERVE + f.length() * 2) { f.delete(); skipped.add(a.name); log(L("   – ${a.name}: мало места", "   – ${a.name}: мало місця")); continue }
                         file(f).also { f.delete() }
                     }
                 }
                 if (r == null) log("   ✓ ${a.name}") else { skipped.add(a.name); log("   ✗ ${a.name}: ${r.take(120)}") }
-            } catch (e: Exception) { skipped.add(a.name); log("   ✗ ${a.name}: ${e.message?.take(120)}") }
+            } catch (e: Exception) {
+                if (pass == 0 && netError(e)) { netFail.add(a); log(L("   … ${a.name}: нет связи, повторю в конце", "   … ${a.name}: немає зв'язку, повторю наприкінці")) }
+                else { skipped.add(a.name); log("   ✗ ${a.name}: ${e.message?.take(120)}") }
+            }
         }
         // the owner's own APKs from the stick, as they are
         val mine = when {
@@ -404,6 +441,16 @@ object Installer {
         if (canApps && "f:mine" in sel) for (f in mine) {
             val r = fromUsb("мои APK/$f")
             log(if (r == null) "   ✓ $f" else "   ✗ $f: ${r.take(100)}")
+        }
+
+        // ad-free DNS only now, after the downloads; kept only if names still resolve with it
+        if (adb && "f:sys" in sel) {
+            sh(ctx, "settings put global private_dns_mode hostname; settings put global private_dns_specifier dns.adguard-dns.com")
+            Thread.sleep(4000)
+            if (!waitNet(20_000)) {
+                sh(ctx, "settings put global private_dns_mode opportunistic")
+                log(L("   DNS без рекламы здесь не работает: оставил обычный", "   DNS без реклами тут не працює: залишив звичайний"))
+            }
         }
 
         // 5. defaults that need the apps
