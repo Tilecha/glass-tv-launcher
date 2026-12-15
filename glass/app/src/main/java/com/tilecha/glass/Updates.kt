@@ -105,7 +105,6 @@ object Updater {
         p.edit().putLong("upd_t", System.currentTimeMillis()).apply()
         val r = latest() ?: return null
         if (r.code <= current(ctx) || p.getInt("upd_seen", 0) >= r.code) return null
-        p.edit().putInt("upd_seen", r.code).apply()
         return r
     }
 

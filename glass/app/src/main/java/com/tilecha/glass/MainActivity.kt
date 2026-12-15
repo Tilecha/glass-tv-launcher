@@ -1016,8 +1016,12 @@ class MainActivity : Activity() {
 
     // ---------- updates ----------
     /** A newer release: ask once; «Обновить» downloads it and opens the install window. */
+    private var updPending: Updater.Rel? = null
     private fun offerUpdate(r: Updater.Rel) {
-        if (isFinishing) return
+        // only "seen" once it is really on screen: Glass may have gone to the background meanwhile
+        if (isFinishing || !hasWindowFocus()) { updPending = r; return }
+        updPending = null
+        prefs.edit().putInt("upd_seen", r.code).apply()
         dlg.menu(L("Новая версия Glass: ", "Нова версія Glass: ") + r.name, listOf(L("Обновить сейчас", "Оновити зараз"), L("Позже (есть в настройках: «Обновления»)", "Пізніше (є в налаштуваннях: «Оновлення»)"))) { k -> if (k == 0) runUpdate(r) }
     }
     private fun runUpdate(r: Updater.Rel) {
@@ -1115,7 +1119,7 @@ class MainActivity : Activity() {
         if (cityKey != null && cityKey != ck) refreshWeather()
         cityKey = ck
         if (prefs.getInt("mic_global", 1) == 1 && !micEverywhere()) applyMicSetup()
-        thread { Updater.checkDaily(applicationContext)?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } }
+        updPending?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } ?: thread { Updater.checkDaily(applicationContext)?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } }
         Remote.start(this)
         thread { KeepOff.enforce(this) }
         // came back from a system screen opened from the launcher settings: back to those settings
@@ -1145,6 +1149,7 @@ class MainActivity : Activity() {
     }
 
     override fun onWindowFocusChanged(has: Boolean) {
+        if (has) updPending?.let { r -> ui.postDelayed({ if (updPending === r) offerUpdate(r) }, 800) }
         super.onWindowFocusChanged(has)
         if (has && ::prefs.isInitialized) { window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY; fillRowsIfChanged() }
     }
