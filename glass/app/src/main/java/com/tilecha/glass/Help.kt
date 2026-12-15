@@ -155,6 +155,10 @@ object Help {
                 c.inputStream.use { i -> f.outputStream().use { i.copyTo(it) } }
                 JSONObject().put("result", Pkg.installAny(ctx, listOf(f)) ?: "installed").also { f.delete() }
             }
+            // Glass's own log lines (an app reads only its own process log) and the mic trace
+            "logcat" -> JSONObject().put("log", try { Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", "-t", m.optInt("n", 300).coerceIn(20, 2000).toString()))
+                .inputStream.bufferedReader().readText().lines().filter { l -> m.optString("grep").let { it.isEmpty() || l.contains(it, true) } }.joinToString("\n").takeLast(12000) } catch (e: Exception) { e.toString() })
+                .put("mic_trace", try { File(ctx.filesDir, "mic_trace.txt").readText().takeLast(3000) } catch (e: Exception) { "" })
             "log" -> JSONObject().put("log", try { File(ctx.filesDir, "setup_log.txt").readText().takeLast(6000) } catch (e: Exception) { "no installer log" })
             "help_off" -> { off(ctx); JSONObject().put("result", "help is off") }
             // named system changes, only with the device's own adb (as the installer does them)

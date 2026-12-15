@@ -105,11 +105,42 @@ object Procs {
         return when (t.last().uppercaseChar()) { 'G' -> v * 1024; 'M' -> v; 'K' -> v / 1024; else -> v / 1048576 }
     }
 
+    /** Without the device's own adb (TV boxes): what an app may read itself. Memory from /proc/meminfo, CPU from /proc/stat
+     *  (readable up to Android 7), apps from their running services (all of them up to Android 7) with their memory (PSS). */
+    @Volatile var noAdb = false
+    private fun cpuTicks(): LongArray? = try {
+        val f = java.io.File("/proc/stat").readLines().first().trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+        longArrayOf(f.sum(), f.getOrElse(3) { 0 } + f.getOrElse(4) { 0 })
+    } catch (e: Exception) { null }
+    private fun sampleNoAdb(ctx: Context): Snap {
+        noAdb = true
+        val mem = HashMap<String, Long>()
+        try { for (l in java.io.File("/proc/meminfo").readLines()) { val v = l.substringAfter(':').trim().substringBefore(' ').toLongOrNull(); if (v != null) mem[l.substringBefore(':').trim()] = v } } catch (e: Exception) { }
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        if (mem["MemTotal"] == null) { val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi); mem["MemTotal"] = mi.totalMem / 1024; mem["MemAvailable"] = mi.availMem / 1024 }
+        val a = cpuTicks(); Thread.sleep(800); val b = cpuTicks()
+        val cpu = if (a != null && b != null && b[0] > a[0]) ((1f - (b[1] - a[1]).toFloat() / (b[0] - a[0])) * 100f).coerceIn(0f, 100f) else 0f
+        val temp = try { java.io.File("/sys/class/thermal/thermal_zone0/temp").readText().trim().toFloatOrNull()?.let { if (it > 1000) it / 1000f else it } } catch (e: Exception) { null }
+        val rows = LinkedHashMap<String, Row>()
+        val pids = HashMap<Int, String>()
+        @Suppress("DEPRECATION") try { for (s in am.getRunningServices(300)) if (s.pid > 0) pids[s.pid] = s.service.packageName } catch (e: Exception) { }
+        try { for (p in am.runningAppProcesses ?: emptyList()) p.pkgList?.firstOrNull()?.let { pids[p.pid] = it } } catch (e: Exception) { }
+        val list = pids.entries.toList()
+        val pss = try { am.getProcessMemoryInfo(list.map { it.key }.toIntArray()).map { it.totalPss / 1024f } } catch (e: Exception) { list.map { 0f } }
+        val seen = HashSet<Int>()
+        for ((i, e) in list.withIndex()) {
+            val pkg = e.value
+            val r = rows.getOrPut(pkg) { Row(pkg, label(ctx, pkg), pkg, classify(ctx, pkg)) }
+            if (seen.add(e.key)) { r.mb += pss.getOrElse(i) { 0f }; r.count++ }
+        }
+        return Snap(cpu, Runtime.getRuntime().availableProcessors(), mem["MemTotal"] ?: 0, mem["MemAvailable"] ?: 0, mem["SwapTotal"] ?: 0, mem["SwapFree"] ?: 0, temp, rows.values.toList())
+    }
+
     @Volatile private var triedRoot = false
     /** One sample (worker thread). */
     fun sample(ctx: Context): Snap? {
         val out = Shell.run(ctx, "grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo; echo @@; " +
-            "top -b -n 2 -d 1 -o USER,%CPU,RES,NAME; echo @@; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null") ?: return null
+            "top -b -n 2 -d 1 -o USER,%CPU,RES,NAME; echo @@; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null") ?: return sampleNoAdb(ctx)
         val parts = out.split("@@")
         if (parts.size < 2) return null
         val mem = HashMap<String, Long>()
@@ -359,12 +390,21 @@ class TaskActivity : Activity() {
 
     private fun stop(r: Procs.Row) {
         if (r.cat == Procs.Cat.OLD) thread { LauncherMode.stopStock(this); ui.post { done(L("Старый лаунчер закрыт", "Старий лаунчер закрито")) } }
-        else thread { Shell.run(this, "am force-stop ${r.pkg}"); ui.post { done(L("Закрыто: ${r.label}", "Закрито: ${r.label}")) } }
+        else thread { kill(r.pkg); ui.post { done(L("Закрыто: ${r.label}", "Закрито: ${r.label}")) } }
     }
+
+    /** force-stop over adb, else the background kill an app may do (the app's process ends if it is not on screen). */
+    private fun kill(pkg: String?) {
+        if (pkg == null) return
+        if (Shell.run(this, "am force-stop $pkg") == null) try { (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).killBackgroundProcesses(pkg) } catch (e: Exception) { }
+    }
+    /** Without adb only the app's own system screen can turn it off or on: the user presses the button there. */
+    private fun appScreen(pkg: String) = try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { }
 
     private fun disable(r: Procs.Row) {
         val pkg = r.pkg ?: return
         if (pkg in GlassAccess.stockLaunchers(this) || pkg == packageName) return   // never: the safety net and ourselves
+        if (Procs.noAdb) { KeepOff.add(this, listOf(pkg)); appScreen(pkg); done(L("Нажми «Отключить» на экране программы", "Натисни «Вимкнути» на екрані програми")); return }
         thread {
             val ok = Shell.run(this, "pm disable-user --user 0 $pkg")?.contains("disabled") == true
             if (ok) KeepOff.add(this, listOf(pkg))
@@ -377,7 +417,7 @@ class TaskActivity : Activity() {
         val targets = rows.filter { it.pkg != null && (it.cat == Procs.Cat.APP || it.cat == Procs.Cat.JUNK || it.cat == Procs.Cat.OLD) }
         if (targets.isEmpty()) { done(L("Нечего закрывать", "Нічого закривати")); return }
         thread {
-            for (t in targets) if (t.cat == Procs.Cat.OLD) LauncherMode.stopStock(this) else Shell.run(this, "am force-stop ${t.pkg}")
+            for (t in targets) if (t.cat == Procs.Cat.OLD) LauncherMode.stopStock(this) else kill(t.pkg)
             ui.post { done(L("Закрыто приложений: ${targets.size} (примерно ${mbText(targets.sumOf { it.mb.toDouble() }.toFloat())})", "Закрито застосунків: ${targets.size} (приблизно ${mbText(targets.sumOf { it.mb.toDouble() }.toFloat())})")) }
         }
     }
@@ -387,6 +427,7 @@ class TaskActivity : Activity() {
         if (offs.isEmpty()) { dlg.menu(L("Отключённых нет", "Вимкнених немає"), listOf(L("Закрыть", "Закрити"))) { }; return }
         dlg.menu(L("Отключённые. OK: включить обратно", "Вимкнені. OK: увімкнути назад"), offs.map { Procs.label(this, it).let { l -> if (l == it) it else "$l  ($it)" } }) { i ->
             val pkg = offs[i]
+            if (Procs.noAdb) { KeepOff.remove(this, listOf(pkg)); appScreen(pkg); done(L("Нажми «Включить» на экране программы", "Натисни «Увімкнути» на екрані програми")); return@menu }
             thread {
                 Shell.run(this, "pm enable $pkg"); KeepOff.remove(this, listOf(pkg))
                 ui.post { done(L("Включено обратно: ${Procs.label(this, pkg)}", "Увімкнено назад: ${Procs.label(this, pkg)}")) }

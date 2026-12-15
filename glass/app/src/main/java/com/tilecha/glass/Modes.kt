@@ -64,7 +64,8 @@ object LauncherMode {
 
     /** The stock launcher out of memory (it starts again only when opened on purpose). */
     fun stopStock(ctx: Context) {
-        for (p in GlassAccess.stockLaunchers(ctx)) Shell.run(ctx, "am force-stop $p")
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        for (p in GlassAccess.stockLaunchers(ctx)) if (Shell.run(ctx, "am force-stop $p") == null) try { am.killBackgroundProcesses(p) } catch (e: Exception) { }
     }
 }
 
