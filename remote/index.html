@@ -70,7 +70,7 @@
   /* own full screen: works in Telegram, where the browser full-screen call is refused */
   .screen.full { position:fixed; left:0; top:0; width:100vw; height:100vh; height:100dvh; aspect-ratio:auto; border-radius:0; border:0; z-index:1000; }
   .screen.full.rot { width:100vh; width:100dvh; height:100vw; left:50%; top:50%; transform:translate(-50%,-50%) rotate(90deg); }
-  .fsx { position:fixed; right:12px; top:12px; z-index:1001; width:40px; height:40px; border-radius:20px; border:1px solid var(--rim); background:rgba(0,0,0,.45); color:#fff; font-size:18px; display:none; }
+  .fsx { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(16px + env(safe-area-inset-bottom, 0px)); z-index:1001; width:48px; height:48px; border-radius:20px; border:1px solid var(--rim); background:rgba(0,0,0,.45); color:#fff; font-size:18px; display:none; }
   .fsx.on { display:block; }
   .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
   .btns .chip { flex:1; text-align:center; }
@@ -319,9 +319,17 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
 
 // ---------- voice: 16 kHz mono WAV recorded here, recognised on the TV (the keys live there) ----------
 let rec = null;
+// the microphone is asked for once per opening of the mini app: the stream is kept (muted between recordings),
+// because every new request makes Telegram show its permission dialog again
+let micStream = null;
+async function mic() {
+  if (micStream && micStream.getAudioTracks().some(x => x.readyState === "live")) { micStream.getAudioTracks().forEach(x => x.enabled = true); return micStream; }
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  return micStream;
+}
 async function recStart(btn) {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const stream = await mic();
     const ctx = new (window.AudioContext || window.webkitAudioContext)(); const src = ctx.createMediaStreamSource(stream);
     const proc = ctx.createScriptProcessor(4096, 1, 1); const chunks = [];
     proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
@@ -333,7 +341,7 @@ async function recStart(btn) {
 function recStop() {
   const r = rec; rec = null; if (!r) return null;
   clearTimeout(r.timer); r.btn.classList.remove("rec");
-  try { r.proc.disconnect(); r.src.disconnect(); } catch (e) {} r.stream.getTracks().forEach(x => x.stop());
+  try { r.proc.disconnect(); r.src.disconnect(); } catch (e) {} r.stream.getAudioTracks().forEach(x => x.enabled = false);
   const rate = r.ctx.sampleRate; r.ctx.close();
   let n = 0; r.chunks.forEach(c => n += c.length); const all = new Float32Array(n); let o = 0; r.chunks.forEach(c => { all.set(c, o); o += c.length; });
   const ratio = rate / 16000, len = Math.floor(n / ratio), pcm = new Int16Array(len);
@@ -370,6 +378,7 @@ $("pwSleep").onclick = () => { const go = ok => ok && power("standby"); tg && tg
 // ---------- the TV screen: WebRTC straight from the TV, touches go back over a data channel ----------
 let pc = null, dc = null, statTimer = null;
 function castStop() {
+  if ($("scr").classList.contains("full")) fsSet(false);
   if (dc && dc.readyState === "open") try { dc.send(JSON.stringify({ t: "stop" })); } catch (e) {}
   if (pc) { try { pc.close(); } catch (e) {} pc = null; dc = null; }
   clearInterval(statTimer); $("vid").srcObject = null; $("scrOv").classList.remove("hide"); $("castGo").textContent = (T[lang] && T[lang].castGo) || "Показать экран"; $("castInfo").textContent = "";
@@ -407,8 +416,13 @@ const fsx = document.createElement("button"); fsx.className = "fsx"; fsx.textCon
 function fsLayout() { const el = $("scr"); el.classList.toggle("rot", el.classList.contains("full") && innerHeight > innerWidth); }
 function fsSet(on) {
   const el = $("scr"); el.classList.toggle("full", on); fsx.classList.toggle("on", on); document.body.style.overflow = on ? "hidden" : ""; fsLayout();
-  try { if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast("8.0")) { on ? tg.requestFullscreen() : tg.exitFullscreen(); } } catch (e) {}
+  try { if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast("8.0")) { on ? tg.requestFullscreen() : (tg.isFullscreen && tg.exitFullscreen()); } } catch (e) {}
+  try { if (tg && tg.BackButton) on ? tg.BackButton.show() : tg.BackButton.hide(); } catch (e) {}
 }
+try { tg && tg.BackButton && tg.BackButton.onClick(() => fsSet(false)); } catch (e) {}
+// Telegram's own full screen closed by a swipe or its button: leave ours too
+try { tg && tg.onEvent && tg.onEvent("fullscreenChanged", () => { if (!tg.isFullscreen && $("scr").classList.contains("full")) fsSet(false); }); } catch (e) {}
+addEventListener("keydown", e => { if (e.key === "Escape") fsSet(false); });
 $("fs").onclick = () => { haptic(); fsSet(!$("scr").classList.contains("full")); };
 fsx.onclick = () => fsSet(false);
 addEventListener("resize", fsLayout);
