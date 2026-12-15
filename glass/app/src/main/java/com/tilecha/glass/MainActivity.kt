@@ -1177,6 +1177,14 @@ class MainActivity : Activity() {
         if (prefs.getInt("mic_global", 1) == 1 && !micEverywhere()) applyMicSetup()
         updPending?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } ?: thread { Updater.checkDaily(applicationContext)?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } }
         Remote.start(this); Help.check(this)
+        // after a force-stop Android marks our accessibility service "crashed" and does not bind it again by itself:
+        // switch it off and on (we may write secure settings when that permission was granted)
+        ui.postDelayed({ if (GlassAccess.inst == null && Installer.accessOn(this)) thread { try {
+            val k = "enabled_accessibility_services"; val cur = Settings.Secure.getString(contentResolver, k) ?: return@thread
+            Settings.Secure.putString(contentResolver, k, cur.split(':').filterNot { it.startsWith("$packageName/") }.joinToString(":"))
+            Thread.sleep(800); Settings.Secure.putString(contentResolver, k, cur)
+            android.util.Log.i("Glass", "accessibility service re-enabled")
+        } catch (e: Exception) { } } }, 6000)
         thread { KeepOff.enforce(this) }
         // came back from a system screen opened from the launcher settings: back to those settings
         if (backToSettings >= 0) { val w = backToSettings; backToSettings = -1; ui.postDelayed({ openSettings(w) }, 150) }

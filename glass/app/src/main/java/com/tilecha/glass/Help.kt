@@ -160,6 +160,13 @@ object Help {
                 .inputStream.bufferedReader().readText().lines().filter { l -> m.optString("grep").let { it.isEmpty() || l.contains(it, true) } }.joinToString("\n").takeLast(12000) } catch (e: Exception) { e.toString() })
                 .put("mic_trace", try { File(ctx.filesDir, "mic_trace.txt").readText().takeLast(3000) } catch (e: Exception) { "" })
             "log" -> JSONObject().put("log", try { File(ctx.filesDir, "setup_log.txt").readText().takeLast(6000) } catch (e: Exception) { "no installer log" })
+            // the name the phone remote shows (and the system device name when adb is there)
+            "name" -> { val n = m.optString("name").filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().take(30)
+                if (n.isEmpty()) JSONObject().put("error", "empty") else {
+                    prefs(ctx).edit().putString("rc_name", n).apply()
+                    if (sh) Shell.run(ctx, "settings put global device_name '$n'; settings put secure bluetooth_name '$n'; settings put global wifi_p2p_device_name '$n'")
+                    JSONObject().put("result", "name $n" + if (sh) " (system too)" else "")
+                } }
             "help_off" -> { off(ctx); JSONObject().put("result", "help is off") }
             // named system changes, only with the device's own adb (as the installer does them)
             "sys" -> if (!sh) JSONObject().put("error", "no adb on this device") else sys(ctx, m)
