@@ -73,6 +73,7 @@ object Installer {
     private val COMPONENTS = listOf("com.cvte.tv.launcher.space/com.cvte.myou.update.DownLoadService",
         "com.mediatek.tv.service/com.mediatek.wwtv.tvrecommendation.RecommendationService")
     /** Never turned off, whatever a list says: the stock launcher is the way back if ours fails (disabling it once bricked a TV). */
+    fun isProtected(p: String) = protectedPkg(p)
     private fun protectedPkg(p: String) = p == "com.cvte.tv.launcher.space" || p.contains("launcher") || p == "com.android.systemui" ||
         p == "com.android.settings" || p.startsWith("com.cvte.tv.setting") || p.contains("tvservice") || p == "com.tilecha.glass" ||
         // never anything the remote, keyboard or TV inputs may depend on, on any brand
@@ -282,7 +283,7 @@ object Installer {
     }
     // ---------- the run ----------
     /** The stick's GlassSetup folder as the app sees it (needs the storage permission), for the mode without debugging. */
-    private fun usbDirApp(): File? = (File("/storage").listFiles() ?: emptyArray()).map { File(it, "GlassSetup") }.firstOrNull { it.isDirectory && it.canRead() }
+    internal fun usbDirApp(): File? = (File("/storage").listFiles() ?: emptyArray()).map { File(it, "GlassSetup") }.firstOrNull { it.isDirectory && it.canRead() }
     /** An APK file or a folder of split APKs on the stick, as files (base APK first). */
     private fun apkFiles(f: File): List<File> = if (f.isDirectory) (f.listFiles { x -> x.name.endsWith(".apk", true) } ?: emptyArray()).sortedBy { if (it.name.startsWith("base")) "" else it.name } else listOf(f)
 

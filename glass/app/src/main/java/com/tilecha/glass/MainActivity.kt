@@ -751,7 +751,7 @@ class MainActivity : Activity() {
 
     /** Settings ids in the order shown: most needed first, rare and dangerous ones at the end. */
     private val settingsOrder = listOf("lang", "wall", "city", "clock", "phone", "key", "groq", "speech", "voice_on", "voice", "watch", "mic", "kbd",
-        "net", "tvset", "android", "apps", "saver", "drift", "glass", "anim", "theme", "m3u", "upd", "upd_auto", "setup", "tasks", "stock")
+        "net", "tvset", "android", "apps", "saver", "drift", "glass", "anim", "theme", "m3u", "upd", "upd_auto", "setup", "help", "tasks", "stock")
     private fun openSettingsAt(id: String) = openSettings(settingsOrder.indexOf(id).coerceAtLeast(0))
 
     private fun openSettings(focus: Int = 0) {
@@ -772,6 +772,7 @@ class MainActivity : Activity() {
             "kbd" to L("Клавиатура: ", "Клавіатура: ") + keyboardName(),
             "net" to L("Сеть: Wi-Fi или кабель", "Мережа: Wi-Fi або кабель"),
             "tvset" to L("Системные настройки телевизора", "Системні налаштування телевізора"),
+            "help" to L("Удалённая помощь: ", "Віддалена допомога: ") + (if (Help.active(this)) L("включена до ", "увімкнена до ") + java.text.SimpleDateFormat("dd.MM HH:mm").format(java.util.Date(Help.until(this))) else L("выкл", "вимк")),
             "android" to L("Система Android: настройки, об устройстве, для разработчиков", "Система Android: налаштування, про пристрій, для розробників"),
             "apps" to L("Все приложения", "Усі застосунки"),
             "saver" to L("Заставка: ", "Заставка: ") + listOf(L("через 5 мин", "через 5 хв"), L("через 15 мин", "через 15 хв"), L("выключена", "вимкнена"))[prefs.getInt("saver", 0)],
@@ -804,6 +805,14 @@ class MainActivity : Activity() {
                 "net" -> openNetwork()
                 "tvset" -> if (!startComp("com.cvte.settings", "com.cvte.settings.Settings")) openAny(listOf(Intent(android.provider.Settings.ACTION_SETTINGS)))
                 "android" -> openAndroidMenu()
+                "help" -> {
+                    val on = Help.active(this)
+                    val items = if (on) listOf(L("Выключить сейчас", "Вимкнути зараз")) else if (Help.hasKey(this)) listOf(L("Включить на 24 часа (тот же ключ)", "Увімкнути на 24 години (той самий ключ)")) else listOf(L("Нужен ключ: вставь флешку с GlassSetup/help.png", "Потрібен ключ: встав флешку з GlassSetup/help.png"))
+                    dlg.menu(L("Удалённая помощь", "Віддалена допомога"), items) { c ->
+                        if (c == 0 && on) Help.off(this) else if (c == 0 && Help.hasKey(this)) Help.on(this) else Help.check(this)
+                        ui.postDelayed({ openSettingsAt("help") }, 400)
+                    }
+                }
                 "voice_on" -> choose(L("ИИ: озвучка ответов", "ШІ: озвучення відповідей"), listOf(L("выкл", "вимк"), L("голос телевизора (сразу)", "голос телевізора (одразу)"), L("голос Gemini (медленнее)", "голос Gemini (повільніше)")), prefs.getInt("ai_voice", 1).coerceIn(0, 2), w) { k -> prefs.edit().putInt("ai_voice", k).apply() }
                 "mic" -> choose(L("Микрофон пульта в приложениях", "Мікрофон пульта в застосунках"), listOf(L("ввод в поиск или ИИ", "введення в пошук або ШІ"), L("выкл", "вимк")), if (micEverywhere()) 0 else 1, w) { k -> prefs.edit().putInt("mic_global", 1 - k).apply(); applyMicSetup() }
                 "theme" -> dlg.menu(L("Тема приложений", "Тема застосунків"), listOf(L("светлая", "світла"), L("тёмная", "темна")).mapIndexed { i, t -> (if (i == prefs.getInt("sys_night", 0)) tick else "     ") + t }, prefs.getInt("sys_night", 0)) { k -> if (k != prefs.getInt("sys_night", 0)) setSystemTheme(k == 1) { openSettings(w) } else ui.postDelayed({ openSettings(w) }, 250) }
@@ -1167,7 +1176,7 @@ class MainActivity : Activity() {
         cityKey = ck
         if (prefs.getInt("mic_global", 1) == 1 && !micEverywhere()) applyMicSetup()
         updPending?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } ?: thread { Updater.checkDaily(applicationContext)?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } }
-        Remote.start(this)
+        Remote.start(this); Help.check(this)
         thread { KeepOff.enforce(this) }
         // came back from a system screen opened from the launcher settings: back to those settings
         if (backToSettings >= 0) { val w = backToSettings; backToSettings = -1; ui.postDelayed({ openSettings(w) }, 150) }

@@ -692,7 +692,7 @@ class GlassAccess : AccessibilityService() {
         inst = this; AiSession.init(this)
         if (!watching) { watching = true; Shell.watchMicKey(applicationContext) { down -> ui.post { inst?.let { if (down) it.micDown() else it.micUp() } } } }
         // phone control must answer even when the launcher screen was never opened (after an update, a reboot into an app)
-        try { if (getSystemService(android.os.UserManager::class.java).isUserUnlocked) Remote.start(applicationContext) } catch (e: Exception) { }
+        try { if (getSystemService(android.os.UserManager::class.java).isUserUnlocked) { Remote.start(applicationContext); Help.check(applicationContext) } } catch (e: Exception) { }
     }
     override fun onDestroy() { if (inst === this) inst = null; hideBubble(); super.onDestroy() }
     override fun onInterrupt() {}
@@ -857,6 +857,20 @@ class GlassAccess : AccessibilityService() {
                         } catch (e: Exception) { null }
                         ui.post { done(out) }
                     }
+                }
+                override fun onFailure(code: Int) { done(null) }
+            })
+        } catch (e: Exception) { done(null) }
+    }
+
+    /** The screen as a bitmap (Android 11+), or null. */
+    fun screenshot(done: (Bitmap?) -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT < 30) { done(null); return }
+        try {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    val b = try { Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false).also { r.hardwareBuffer.close() } } catch (e: Exception) { null }
+                    done(b)
                 }
                 override fun onFailure(code: Int) { done(null) }
             })

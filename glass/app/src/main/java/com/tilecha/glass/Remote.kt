@@ -80,7 +80,7 @@ object Remote {
         val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, b, 0, 12))
         c.doFinal(b, 12, b.size - 12)
     } catch (e: Exception) { null }
-    private fun seal(key: ByteArray, o: JSONObject): String {
+    internal fun seal(key: ByteArray, o: JSONObject): String {
         var plain = o.toString().toByteArray()
         if (plain.size > 1200) {
             val d = java.util.zip.Deflater(9, true); d.setInput(plain); d.finish()
@@ -89,7 +89,7 @@ object Remote {
         }
         return Base64.encodeToString(encrypt(key, plain), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
-    private fun open(key: ByteArray, s: String): JSONObject? = try {
+    internal fun open(key: ByteArray, s: String): JSONObject? = try {
         var p = decrypt(key, Base64.decode(s.trim(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))!!
         if (p.isNotEmpty() && p[0] != '{'.code.toByte()) {
             val inf = java.util.zip.Inflater(true); inf.setInput(p)
@@ -142,7 +142,7 @@ object Remote {
         val m = open(key, sealed) ?: return
         if (m.optString("from") != "app") return
         val id = m.optString("id"); val ts = m.optLong("ts")
-        if (id.isEmpty() || Math.abs(System.currentTimeMillis() - ts) > 120_000 || !synchronized(seen) { seen.add(id) }) return
+        if (id.isEmpty() || (Math.abs(System.currentTimeMillis() - ts) > 120_000 && !Net.clockWrong()) || !synchronized(seen) { seen.add(id) }) return
         synchronized(seen) { while (seen.size > 400) seen.remove(seen.first()) }
         if (att != null) m.put("_att", att)
         m.put("_via", via)
