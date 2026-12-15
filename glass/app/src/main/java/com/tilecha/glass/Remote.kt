@@ -143,7 +143,7 @@ object Remote {
         val m = open(key, sealed) ?: return
         if (m.optString("from") != "app") return
         val id = m.optString("id"); val ts = m.optLong("ts")
-        if (id.isEmpty() || (Math.abs(System.currentTimeMillis() - ts) > 120_000 && !Net.clockWrong()) || !synchronized(seen) { seen.add(id) }) return
+        if (id.isEmpty() || !Fresh.ok(app, "rc", ts, 120_000) || !synchronized(seen) { seen.add(id) }) return
         synchronized(seen) { while (seen.size > 400) seen.remove(seen.first()) }
         if (att != null) m.put("_att", att)
         m.put("_via", via)
@@ -173,6 +173,8 @@ object Remote {
         }
     }
 
+    /** Link state in words for the settings screen. */
+    fun status(): String = links.joinToString("  ") { (if (it.connected) "✓ " else "✗ ") + it.name + (if (it.received > 0) " (${it.received})" else "") + (if (!it.connected && it.lastError.isNotEmpty()) ": " + it.lastError else "") }
     fun stop() { gen++; running = false; links.forEach { it.stop() }; links = emptyList() }
     fun restart(ctx: Context) { stop(); start(ctx) }
 

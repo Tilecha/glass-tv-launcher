@@ -17,16 +17,36 @@ import kotlin.concurrent.thread
  * Public brokers carry the phone <-> TV messages without a daily quota (ntfy.sh allows ~250 a day per network).
  * The messages are AES-GCM sealed by Remote before they get here, so the broker sees only noise.
  */
+/**
+ * Freshness of sealed messages when the device clock may be wrong: a message is fresh if its time is near ours, or not
+ * older than the newest message already accepted (that one was authentic: only the key holder can seal). A box with a
+ * wrong clock then still works, and an old message replayed later is refused.
+ */
+object Fresh {
+    @Volatile var lastDrop = ""
+    fun ok(ctx: android.content.Context, key: String, ts: Long, window: Long): Boolean {
+        val p = ctx.getSharedPreferences("glass", android.content.Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis(); val max = p.getLong("fresh_$key", 0)
+        val good = Math.abs(now - ts) <= window || (max > 0 && ts >= max - window) || Net.clockWrong()
+        if (good) { if (ts > max) p.edit().putLong("fresh_$key", ts).apply() }
+        else lastDrop = "время расходится на ${(now - ts) / 60000} мин"
+        return good
+    }
+}
+
 class Mqtt(private val host: String, private val port: Int, private val topic: String, private val user: String? = null, private val onMessage: (String) -> Unit) {
     @Volatile private var alive = true
     @Volatile private var out: OutputStream? = null
     @Volatile private var sock: SSLSocket? = null
     val connected get() = out != null
+    val name get() = host.substringBefore('.').let { if (it == "broker" || it == "public") host.split('.')[1] else it }
+    @Volatile var lastError = ""
+    @Volatile var received = 0
 
     fun start(): Mqtt {
         thread(name = "mqtt-$host") {
             while (alive) {
-                try { session() } catch (e: Exception) { android.util.Log.i("Glass", "mqtt $host: ${e.message}") }
+                try { session() } catch (e: Exception) { lastError = (e.message ?: e.javaClass.simpleName).take(60); android.util.Log.i("Glass", "mqtt $host: ${e.message}") }
                 out = null; try { sock?.close() } catch (e: Exception) { }
                 if (alive) try { Thread.sleep(5000) } catch (e: InterruptedException) { }
             }
@@ -74,6 +94,7 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
             val tl = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
             var p = 2 + tl
             if ((hh shr 1) and 3 > 0) p += 2   // a packet id with QoS 1/2
+            if (p <= b.size) received++
             if (p <= b.size) try { onMessage(String(b, p, b.size - p)) } catch (e: Exception) { }
         }
     }

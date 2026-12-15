@@ -39,6 +39,8 @@ object Help {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
     fun until(ctx: Context) = prefs(ctx).getLong("help_until", 0)
     fun active(ctx: Context) = prefs(ctx).getString("help_key", null) != null && System.currentTimeMillis() < until(ctx)
+    fun status(): String = links.joinToString("  ") { (if (it.connected) "✓ " else "✗ ") + it.name + (if (it.received > 0) " (${it.received})" else "") + (if (!it.connected && it.lastError.isNotEmpty()) ": " + it.lastError else "") } +
+        (if (Fresh.lastDrop.isNotEmpty()) "  · отброшено: " + Fresh.lastDrop else "")
     fun hasKey(ctx: Context) = prefs(ctx).getString("help_key", null) != null
 
     /** Looks for a key on a stick; a new one turns help on for 24 h. Then starts or stops the channel. Any thread. */
@@ -105,7 +107,7 @@ object Help {
         if (m.optString("from") != "help") return
         val id = m.optString("id"); val ts = m.optLong("ts")
         // a TV box without a clock battery may live in another year: then the time check would drop everything
-        if (id.isEmpty() || (Math.abs(System.currentTimeMillis() - ts) > 300_000 && !Net.clockWrong()) || !synchronized(seen) { seen.add(id) }) return
+        if (id.isEmpty() || !Fresh.ok(ctx, "help", ts, 300_000) || !synchronized(seen) { seen.add(id) }) return
         synchronized(seen) { while (seen.size > 300) seen.remove(seen.first()) }
         thread {
             val out = try { handle(ctx, m) } catch (e: Throwable) { JSONObject().put("error", e.toString().take(300)) }
