@@ -65,7 +65,7 @@ class MainActivity : Activity() {
 
     private val tvDefs by lazy { listOf(
         Item("src", L("Источник сигнала", "Джерело сигналу"), L("HDMI, антенна, USB", "HDMI, антена, USB"), L("Меню выбора входа телевизора.", "Меню вибору входу телевізора."), R.drawable.ic_hdmi, 0, 0, group = L("ТВ", "ТБ")) { openSource() },
-        Item("tvset", L("Настройки ТВ", "Налаштування ТБ"), L("Изображение, звук, система", "Зображення, звук, система"), L("Системные настройки телевизора.", "Системні налаштування телевізора."), R.drawable.ic_pic, 0, 0, group = L("ТВ", "ТБ")) { startComp("com.cvte.settings", "com.cvte.settings.Settings") },
+        Item("tvset", L("Настройки ТВ", "Налаштування ТБ"), L("Изображение, звук, система", "Зображення, звук, система"), L("Системные настройки телевизора.", "Системні налаштування телевізора."), R.drawable.ic_pic, 0, 0, group = L("ТВ", "ТБ")) { if (!startComp("com.cvte.settings", "com.cvte.settings.Settings")) openAny(listOf(Intent(android.provider.Settings.ACTION_SETTINGS))) },
         Item("net", L("Сеть", "Мережа"), L("Wi-Fi или кабель", "Wi-Fi або кабель"), L("Выбор Wi-Fi сети или проводного подключения.", "Вибір Wi-Fi мережі або дротового підключення."), R.drawable.ic_wifi, 0, 0, group = L("ТВ", "ТБ")) { openNetwork() }
     ) }
 
@@ -478,6 +478,35 @@ class MainActivity : Activity() {
         startActivity(Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
     } catch (e: Exception) { false }
 
+    /** First of the intents that opens (screens differ between phones, Android TV and TV-box firmwares). */
+    private fun openAny(list: List<Intent>): Boolean {
+        for (i in list) try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return true } catch (e: Exception) { }
+        toast(L("На этом устройстве такого экрана нет", "На цьому пристрої такого екрана немає")); return false
+    }
+    private fun comp(pkg: String, cls: String) = Intent().setClassName(pkg, cls)
+
+    /** The plain Android screens, also on TV boxes whose own settings hide them (developer options, build number). */
+    private fun openAndroidMenu() {
+        val dev = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}"
+        dlg.menu(L("Система Android", "Система Android") + " · " + dev, listOf(
+            L("Настройки Android", "Налаштування Android"),
+            L("Об устройстве (там «Номер сборки»: 7 раз OK = режим разработчика)", "Про пристрій (там «Номер збірки»: 7 разів OK = режим розробника)"),
+            L("Для разработчиков (отладка по USB и по сети)", "Для розробників (налагодження по USB і по мережі)"),
+            L("Обновление системы", "Оновлення системи"))) { c ->
+            when (c) {
+                0 -> openAny(listOf(comp("com.android.tv.settings", "com.android.tv.settings.MainSettings"), comp("com.android.settings", "com.android.settings.Settings"), Intent(android.provider.Settings.ACTION_SETTINGS)))
+                1 -> openAny(listOf(comp("com.android.tv.settings", "com.android.tv.settings.about.AboutActivity"), Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS),
+                    comp("com.android.settings", "com.android.settings.Settings\$MyDeviceInfoActivity"), comp("com.android.settings", "com.android.settings.Settings\$DeviceInfoSettingsActivity")))
+                2 -> openAny(listOf(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                    comp("com.android.tv.settings", "com.android.tv.settings.system.development.DevelopmentActivity"),
+                    comp("com.android.settings", "com.android.settings.Settings\$DevelopmentSettingsDashboardActivity"),
+                    comp("com.android.settings", "com.android.settings.Settings\$DevelopmentSettingsActivity"),
+                    comp("com.android.settings", "com.android.settings.DevelopmentSettings")))
+                3 -> openAny(listOf(Intent("android.settings.SYSTEM_UPDATE_SETTINGS"), comp("com.android.tv.settings", "com.android.tv.settings.about.SystemUpdateActivity")))
+            }
+        }
+    }
+
     private fun openSource() {
         if (startComp("com.cvte.tv.setting", "com.cvte.tv.setting.TvSettingActivity")) return
         val i = packageManager.getLaunchIntentForPackage("com.cvte.tv.setting")
@@ -722,7 +751,7 @@ class MainActivity : Activity() {
 
     /** Settings ids in the order shown: most needed first, rare and dangerous ones at the end. */
     private val settingsOrder = listOf("lang", "wall", "city", "clock", "phone", "key", "groq", "speech", "voice_on", "voice", "watch", "mic", "kbd",
-        "net", "tvset", "apps", "saver", "drift", "glass", "anim", "theme", "m3u", "upd", "upd_auto", "setup", "tasks", "stock")
+        "net", "tvset", "android", "apps", "saver", "drift", "glass", "anim", "theme", "m3u", "upd", "upd_auto", "setup", "tasks", "stock")
     private fun openSettingsAt(id: String) = openSettings(settingsOrder.indexOf(id).coerceAtLeast(0))
 
     private fun openSettings(focus: Int = 0) {
@@ -743,6 +772,7 @@ class MainActivity : Activity() {
             "kbd" to L("Клавиатура: ", "Клавіатура: ") + keyboardName(),
             "net" to L("Сеть: Wi-Fi или кабель", "Мережа: Wi-Fi або кабель"),
             "tvset" to L("Системные настройки телевизора", "Системні налаштування телевізора"),
+            "android" to L("Система Android: настройки, об устройстве, для разработчиков", "Система Android: налаштування, про пристрій, для розробників"),
             "apps" to L("Все приложения", "Усі застосунки"),
             "saver" to L("Заставка: ", "Заставка: ") + listOf(L("через 5 мин", "через 5 хв"), L("через 15 мин", "через 15 хв"), L("выключена", "вимкнена"))[prefs.getInt("saver", 0)],
             "drift" to L("Часы на заставке: ", "Годинник на заставці: ") + (if (prefs.getInt("drift", 0) == 0) L("летают, как DVD", "літають, як DVD") else L("по центру", "по центру")),
@@ -757,7 +787,7 @@ class MainActivity : Activity() {
             "stock" to L("Перейти на старый (заводской) лаунчер", "Перейти на старий (заводський) лаунчер"))
         dlg.menu(L("Настройки лаунчера", "Налаштування лаунчера"), settingsOrder.map { label[it] ?: it }, focus) { w ->
             when (settingsOrder[w]) {
-                "net", "tvset" -> backToSettings = w
+                "net", "tvset", "android" -> backToSettings = w
                 else -> Unit
             }
             when (settingsOrder[w]) {
@@ -772,7 +802,8 @@ class MainActivity : Activity() {
                 "anim" -> choose(L("Анимация запуска", "Анімація запуску"), listOf(L("вкл", "увімк"), L("выкл", "вимк")), prefs.getInt("anim", 0), w) { k -> prefs.edit().putInt("anim", k).apply() }
                 "apps" -> openAllApps()
                 "net" -> openNetwork()
-                "tvset" -> startComp("com.cvte.settings", "com.cvte.settings.Settings")
+                "tvset" -> if (!startComp("com.cvte.settings", "com.cvte.settings.Settings")) openAny(listOf(Intent(android.provider.Settings.ACTION_SETTINGS)))
+                "android" -> openAndroidMenu()
                 "voice_on" -> choose(L("ИИ: озвучка ответов", "ШІ: озвучення відповідей"), listOf(L("выкл", "вимк"), L("голос телевизора (сразу)", "голос телевізора (одразу)"), L("голос Gemini (медленнее)", "голос Gemini (повільніше)")), prefs.getInt("ai_voice", 1).coerceIn(0, 2), w) { k -> prefs.edit().putInt("ai_voice", k).apply() }
                 "mic" -> choose(L("Микрофон пульта в приложениях", "Мікрофон пульта в застосунках"), listOf(L("ввод в поиск или ИИ", "введення в пошук або ШІ"), L("выкл", "вимк")), if (micEverywhere()) 0 else 1, w) { k -> prefs.edit().putInt("mic_global", 1 - k).apply(); applyMicSetup() }
                 "theme" -> dlg.menu(L("Тема приложений", "Тема застосунків"), listOf(L("светлая", "світла"), L("тёмная", "темна")).mapIndexed { i, t -> (if (i == prefs.getInt("sys_night", 0)) tick else "     ") + t }, prefs.getInt("sys_night", 0)) { k -> if (k != prefs.getInt("sys_night", 0)) setSystemTheme(k == 1) { openSettings(w) } else ui.postDelayed({ openSettings(w) }, 250) }
