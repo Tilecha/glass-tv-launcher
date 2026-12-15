@@ -85,7 +85,7 @@ object Cast {
         if (data == null) { finish(null); return }
         projData = data
         // Android needs a foreground service of type mediaProjection running before the capture starts
-        c.startForegroundService(Intent(c, CastService::class.java))
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(Intent(c, CastService::class.java)) else c.startService(Intent(c, CastService::class.java))
         ui.postDelayed({ thread { connect() } }, 300)
     }
 
@@ -253,8 +253,7 @@ class CastService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel("cast", "Cast", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, "cast").setContentTitle("Glass").setContentText(AiSession.L("Экран транслируется на телефон", "Екран транслюється на телефон")).setSmallIcon(R.drawable.ic_tv).build()
+        val n = (if (Build.VERSION.SDK_INT >= 26) { nm.createNotificationChannel(NotificationChannel("cast", "Cast", NotificationManager.IMPORTANCE_LOW)); Notification.Builder(this, "cast") } else @Suppress("DEPRECATION") Notification.Builder(this)).setContentTitle("Glass").setContentText(AiSession.L("Экран транслируется на телефон", "Екран транслюється на телефон")).setSmallIcon(R.drawable.ic_tv).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(7, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) else startForeground(7, n)
         return START_NOT_STICKY
     }

@@ -169,7 +169,7 @@ object AiSession {
     private fun warmTts() {
         tts = TextToSpeech(app) { st -> ttsReady = st == TextToSpeech.SUCCESS }.also { t ->
             // over a playing film: the film gets quieter while the answer is spoken (ducking), it does not stop
-            t.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            t.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(if (android.os.Build.VERSION.SDK_INT >= 26) android.media.AudioAttributes.USAGE_ASSISTANT else android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
             t.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                 override fun onStart(id: String?) { duck(true) }
                 override fun onDone(id: String?) { duck(false) }
@@ -180,6 +180,10 @@ object AiSession {
     private var focusReq: android.media.AudioFocusRequest? = null
     private fun duck(on: Boolean) {
         val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (android.os.Build.VERSION.SDK_INT < 26) {   // Android 7: old focus API
+            @Suppress("DEPRECATION") if (on) am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) else am.abandonAudioFocus(null)
+            return
+        }
         if (on) { val r = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT).build()).build(); focusReq = r; am.requestAudioFocus(r) }
         else focusReq?.let { am.abandonAudioFocusRequest(it); focusReq = null }
     }
@@ -969,7 +973,7 @@ class GlassAccess : AccessibilityService() {
         fun walk(x: AccessibilityNodeInfo?) {
             if (x == null || n > 90 || sb.length > 4500) return
             if (!x.isVisibleToUser) return
-            val own = (x.text ?: x.contentDescription ?: x.hintText)?.toString()?.replace('\n', ' ')?.trim()?.take(80)
+            val own = (x.text ?: x.contentDescription ?: (if (android.os.Build.VERSION.SDK_INT >= 26) x.hintText else null))?.toString()?.replace('\n', ' ')?.trim()?.take(80)
             // a clickable card with texts inside: one line, so the model can click it by any of its words
             val t = (if (card(x)) allText(x).take(110).ifEmpty { own } else own).let { if (it.isNullOrEmpty()) iconName(x) else it }
             if (!t.isNullOrEmpty() || x.isEditable) {

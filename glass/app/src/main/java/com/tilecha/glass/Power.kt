@@ -54,7 +54,7 @@ object Power {
     /** Real standby: after it the TV is offline until the remote's power key. */
     fun standby(ctx: Context): String {
         if (softOff) on(ctx)
-        val ok = GlassAccess.inst?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true || Shell.key(ctx, KeyEvent.KEYCODE_SLEEP)
+        val ok = (android.os.Build.VERSION.SDK_INT >= 28 && GlassAccess.inst?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true) || Shell.key(ctx, KeyEvent.KEYCODE_SLEEP)
         return if (ok) "standby" else "not available"
     }
 

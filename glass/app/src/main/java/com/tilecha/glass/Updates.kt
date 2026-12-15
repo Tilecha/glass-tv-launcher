@@ -24,7 +24,8 @@ object Pkg {
 
     fun canInstall(ctx: Context) = Build.VERSION.SDK_INT < 26 || ctx.packageManager.canRequestPackageInstalls()
     /** The settings page where the user allows Glass to install apps. */
-    fun allowIntent(ctx: Context) = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun allowIntent(ctx: Context) = (if (Build.VERSION.SDK_INT >= 26) Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName))
+        else Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** Installs one app from its APK files (one file, or a base + splits). Blocks until done; null = installed, else the reason. Call from a worker thread. */
     fun install(ctx: Context, files: List<File>): String? {
