@@ -222,7 +222,10 @@ async function select() {
   castStop(); listen(tv); $("status").textContent = "…"; $("apps").innerHTML = '<span class="small">…</span>'; appsLoaded = false;
   await new Promise(r => setTimeout(r, 600));   // the subscription has to be open before the TV answers
   const r = await send("ping", {}, 8000);
-  tv.ok = !!r; renderTvs();
+  tv.ok = !!r;
+  // the TV's name can be changed on the TV after pairing: take the one it reports
+  if (r && r.name && r.name !== tv.n) { tv.n = String(r.name).slice(0, 30); store.set(tvs.map(x => ({ t: x.t, k: x.k, n: x.n }))); }
+  renderTvs();
   $("status").textContent = r ? `${t.online} · ${t.now}${r.app || "—"}` + (r.screen_off ? " · " + (T[lang] && T[lang].pwOff || "экран выкл") : "") : t.off;
   for (const id of ["tbCast", "pwOff"]) { const el = $(id); if (el) el.style.opacity = r && r.cast === undefined ? .4 : 1; }
 }
