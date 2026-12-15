@@ -1,0 +1,16 @@
+# build
+build/
+.gradle/
+.kotlin/
+.idea/
+local.properties
+*.apk
+!glass/app/src/main/assets/helper.apk
+bootanim/out/
+# secrets: never commit
+keys.txt
+**/assets/keys.txt
+*.jks
+*.keystore
+keystore.properties
+CLAUDE.md

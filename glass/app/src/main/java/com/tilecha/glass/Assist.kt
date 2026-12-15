@@ -1,0 +1,994 @@
+package com.tilecha.glass
+
+import android.accessibilityservice.AccessibilityService
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionService
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import kotlin.math.roundToInt
+
+/** Assistant state shared by the overlay, the mic key service and the tools: survives the overlay closing. */
+object AiSession {
+    class Msg(val user: Boolean, var text: String) { var failed = false }
+    interface Panel { fun refresh(); fun leave() }
+
+    val msgs = mutableListOf<Msg>()           // main thread only
+    private val history = mutableListOf<Gemini.Turn>()
+    @Volatile var panel: Panel? = null
+    var listening = false; private set
+    var level = 0f; private set
+    private var status: String? = null
+    private val ui = Handler(Looper.getMainLooper())
+    private val job = AtomicInteger()
+    lateinit var app: Context; private set
+    /** The app the user was in when the assistant was called (context for the model). */
+    @Volatile var fgPkg: String? = null
+
+    fun init(c: Context) {
+        if (::app.isInitialized) return
+        app = c.applicationContext
+        VoiceRec.trace = { line -> try { val f = java.io.File(app.filesDir, "mic_trace.txt"); val old = if (f.exists()) f.readLines().takeLast(19) else emptyList(); f.writeText((old + line).joinToString("\n") + "\n") } catch (e: Exception) { } }
+        warmTts()
+    }
+    fun prefs(): SharedPreferences = app.getSharedPreferences("glass", Context.MODE_PRIVATE)
+    private fun key() = prefs().getString("gemini_key", "")?.trim().orEmpty()
+    fun lang() = prefs().getString("lang", "ru") ?: "ru"
+    fun L(ru: String, uk: String) = when (lang()) { "uk" -> uk; "en" -> En.t(ru); else -> ru }
+
+    fun statusText(): String = status ?: if (key().isEmpty()) L("Нет ключа Gemini API: Настройки лаунчера → ИИ", "Немає ключа Gemini API: Налаштування лаунчера → ШІ")
+        else L("Готов. Модель: ", "Готовий. Модель: ") + (prefs().getString("ai_model", null) ?: "Gemini")
+    private fun setStatus(s: String?) { status = s; refresh() }
+    private fun refresh() { panel?.refresh() }
+
+    private val rec = VoiceRec({ l -> ui.post { level = l; refresh() } }, { wav -> ui.post { onRecorded(wav) } })
+
+    /** Remote mic key / mic button: start listening, or stop and send; always cuts off the current answer. */
+    fun mic() {
+        stopVoice()
+        if (rec.isRunning) { rec.stop(); return }
+        if (key().isEmpty()) { setStatus(null); return }
+        job.incrementAndGet()             // a newer request: the previous answer is dropped
+        listening = true; setStatus(L("Слушаю…", "Слухаю…"))
+        rec.holdMode = false; rec.start()
+    }
+
+
+    /** Hold-to-talk: recording starts on the key press and stops on release (no cut at a pause). */
+    fun holdStart() {
+        stopVoice()
+        if (rec.isRunning) { rec.stop(); return }
+        if (key().isEmpty()) { setStatus(null); return }
+        job.incrementAndGet()
+        listening = true; setStatus(L("Слушаю…", "Слухаю…"))
+        rec.holdMode = true; rec.start()
+    }
+    /** Key released: send what was said. A tap too short for speech only shows how to use it. */
+    fun holdEnd(tap: Boolean) {
+        if (!rec.isRunning) return
+        // a short press (many RF remotes send press and release at once): keep listening, stop after a pause or on the next press
+        if (tap) { rec.holdMode = false; setStatus(L("Слушаю… отпусти кнопку, когда закончишь", "Слухаю… відпусти кнопку, коли закінчиш")) } else rec.stop()
+    }
+    fun cancel() { job.incrementAndGet(); rec.stop(); stopVoice(); listening = false; setStatus(null) }
+
+    private fun onRecorded(wav: ByteArray?) {
+        listening = false; level = 0f
+        if (wav == null) {
+            if (rec.zeroInput) setStatus(L("Пульт не передаёт звук. Держи кнопку микрофона, пока говоришь.", "Пульт не передає звук. Тримай кнопку мікрофона, поки говориш."))
+            else setStatus(L("Ничего не услышал. Держи кнопку микрофона и говори.", "Нічого не почув. Тримай кнопку мікрофона і говори."))
+            return
+        }
+        ask(null, wav)
+    }
+
+    fun ask(text: String?, wav: ByteArray?) {
+        if (key().isEmpty()) { setStatus(null); return }
+        val id = job.incrementAndGet()
+        stopVoice()
+        val um = Msg(true, text ?: "🎤 …"); msgs += um
+        while (msgs.size > 40) msgs.removeAt(0)
+        setStatus(L("Думаю…", "Думаю…"))
+        val p = prefs(); val k = key(); val hist = history.toList()
+        val said = AtomicReference(text)
+        thread {
+            val tools = AgentTools(app) { job.get() == id }
+            // Voice: first a transcript that knows the app and channel names, then the agent works from text
+            // (better names, smaller and faster requests). The audio goes along only if the transcript failed.
+            var heard: String? = null
+            if (wav != null) {
+                heard = try { Gemini.transcribe(p, k, wav, tools.hints()) } catch (e: Exception) { null }
+                android.util.Log.i("GlassAI", "heard: $heard")
+                if (job.get() != id) return@thread
+                said.set(heard); ui.post { um.text = heard?.ifBlank { null } ?: "🎤"; refresh() }
+                if (heard != null && heard.isBlank()) { ui.post { if (job.get() == id) setStatus(L("Не расслышал. Нажми микрофон и скажи ещё раз.", "Не розчув. Натисни мікрофон і скажи ще раз.")) }; return@thread }
+            }
+            val res = runCatching {
+                Gemini.agent(p, k, hist, heard ?: text, if (heard == null) wav else null, tools.system(fgPkg), tools.decls(), { n, a -> tools.call(n, a) }, { job.get() == id })
+            }
+            res.onSuccess { android.util.Log.i("GlassAI", "answer: ${it.take(200)}") }
+            ui.post {
+                if (job.get() != id) return@post   // a newer request took over
+                res.onSuccess { a ->
+                    val ans = a.ifBlank { L("Готово.", "Готово.") }
+                    history += Gemini.Turn(true, said.get().orEmpty().ifBlank { "(голос)" }); history += Gemini.Turn(false, ans)
+                    while (history.size > 24) history.removeAt(0)
+                    msgs += Msg(false, ans); setStatus(null)
+                    if (panel == null) GlassAccess.inst?.bubble(ans, 7000)
+                    say(ans, id)
+                }.onFailure { e ->
+                    um.failed = true
+                    val m = if (e is java.io.IOException) L("Нет связи с ИИ: проверь интернет или VPN.", "Немає звʼязку з ШІ: перевір інтернет або VPN.") else L("Ошибка: ", "Помилка: ") + (e.message ?: e.javaClass.simpleName).take(160)
+                    setStatus(m); if (panel == null) GlassAccess.inst?.bubble(m, 5000)
+                }
+            }
+        }
+    }
+
+    // ---------- voice ----------
+    private var track: android.media.AudioTrack? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private fun warmTts() { tts = TextToSpeech(app) { st -> ttsReady = st == TextToSpeech.SUCCESS } }
+    fun stopVoice() {
+        try { track?.stop(); track?.release() } catch (e: Exception) { }
+        track = null
+        try { tts?.stop() } catch (e: Exception) { }
+    }
+    /** ai_voice: 0 off, 1 the TV's own voice (instant), 2 Gemini voice (nicer, a few seconds slower). */
+    private fun say(text: String, id: Int) {
+        when (prefs().getInt("ai_voice", 1)) {
+            0 -> return
+            2 -> thread {
+                val pcm = try { Gemini.speak(prefs(), key(), text) } catch (e: Exception) { null }
+                ui.post {
+                    if (job.get() != id) return@post
+                    if (pcm == null) { localSay(text); return@post }
+                    stopVoice()
+                    val t = android.media.AudioTrack(AudioManager.STREAM_MUSIC, 24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, pcm.size, android.media.AudioTrack.MODE_STATIC)
+                    t.write(pcm, 0, pcm.size); t.play(); track = t
+                }
+            }
+            else -> localSay(text)
+        }
+    }
+    private fun localSay(text: String) {
+        val t = tts ?: return
+        if (!ttsReady) { ui.postDelayed({ if (ttsReady) localSay(text) }, 1500); return }
+        val cyr = Regex("[а-яёіїєґА-ЯЁІЇЄҐ]").containsMatchIn(text)
+        val uk = Regex("[іїєґІЇЄҐ]").containsMatchIn(text) || (lang() == "uk" && !Regex("[ыэъЫЭЪ]").containsMatchIn(text))
+        val code = if (!cyr) "en" else if (uk) "uk" else "ru"
+        // the voice picked in settings for this language (pref tts_voice_<lang>), otherwise the engine's default for it
+        val want = prefs().getString("tts_voice_$code", null)
+        val v = want?.let { n -> try { t.voices?.firstOrNull { it.name == n } } catch (e: Exception) { null } }
+        if (v != null) t.voice = v
+        else t.language = when (code) { "uk" -> java.util.Locale("uk", "UA"); "en" -> java.util.Locale.US; else -> java.util.Locale("ru", "RU") }
+        t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ai")
+    }
+    /** Installed voices for Russian, Ukrainian and English: (language code, voice name). */
+    fun voices(): List<Pair<String, String>> = try {
+        (tts?.voices ?: emptySet()).filter { it.locale.language in setOf("ru", "uk", "en") && !it.isNetworkConnectionRequired }
+            .sortedWith(compareBy({ it.locale.language }, { it.name })).map { it.locale.language to it.name }
+    } catch (e: Exception) { emptyList() }
+    fun sayTest(code: String, name: String) {
+        prefs().edit().putString("tts_voice_$code", name).apply()
+        localSay(when (code) { "uk" -> "Привіт! Я говоритиму цим голосом."; "en" -> "Hi! I will speak with this voice."; else -> "Привет! Я буду говорить этим голосом." })
+    }
+}
+
+/** Translucent overlay with the chat. Opens over any app; Back returns to that app. */
+class AssistActivity : Activity(), AiSession.Panel {
+    private lateinit var panel: AiPanel
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        AiSession.init(this)
+        // The TV's firmware turns the remote's mic key into this intent before any service sees the key.
+        // A text field focused in the app underneath: voice typing into it instead of the assistant.
+        val voice = intent?.action.let { it != null && it != Intent.ACTION_MAIN }
+        val held = voice && GlassAccess.inst?.inHold() == true
+        if (held && GlassAccess.inst?.holdField == true) { finish(); return }   // that press went to voice typing
+        if (!held && voice && AiSession.panel == null && GlassAccess.inst?.micForField() == true) { finish(); return }
+        if (intent?.getStringExtra("fg") == null) AiSession.fgPkg = GlassAccess.inst?.lastPkg
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        val dm = resources.displayMetrics
+        val s = maxOf(dm.widthPixels, dm.heightPixels) / 1920f
+        panel = AiPanel(this, s, AiSession::L) { AiSession.cancel(); finish() }
+        setContentView(panel)
+        AiSession.panel = this
+        // glass over whatever is under it: a blurred screenshot first (our window is still invisible), then fade in
+        panel.alpha = 0f
+        var shown = false
+        val show = { b: Pair<Bitmap, Bitmap>? -> if (!shown && !isFinishing) { shown = true; panel.setUnder(b?.second, b?.first); panel.open() } }
+        GlassAccess.inst?.blurredScreen { show(it) } ?: show(null)
+        panel.postDelayed({ show(null) }, 700)
+        handle(intent)
+    }
+    override fun onNewIntent(i: Intent?) { super.onNewIntent(i); handle(i) }
+    private fun handle(i: Intent?) {
+        i?.getStringExtra("fg")?.let { AiSession.fgPkg = it }
+        val a = i?.action
+        val voice = a != null && a != Intent.ACTION_MAIN
+        if (voice && GlassAccess.inst?.inHold() == true) return   // already recording since the press
+        if (i?.getBooleanExtra("listen", false) == true || voice) AiSession.mic()
+    }
+    override fun onResume() { super.onResume(); AiSession.panel = this; panel.render() }
+    override fun onStop() {
+        super.onStop()
+        if (AiSession.panel === this) AiSession.panel = null
+        if (!isFinishing) finish()     // Home or an app opened over us: the overlay is done
+    }
+    override fun refresh() = panel.render()
+    override fun leave() { panel.hideKeyboard(); if (AiSession.panel === this) AiSession.panel = null; finish() }
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean { if (panel.onKey(e)) return true; return super.dispatchKeyEvent(e) }
+    override fun finish() { super.finish(); overridePendingTransition(0, 0) }
+}
+
+/** What the model can do on the TV. Runs on the assistant's worker thread. */
+class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
+    private val ui = Handler(Looper.getMainLooper())
+    private val pm = ctx.packageManager
+    private var launchedAt = 0L
+    private var searches = 0
+
+    private fun apps(): List<Pair<String, String>> {
+        val out = LinkedHashMap<String, String>()
+        for (cat in listOf(Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER))
+            for (r in pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(cat), 0)) {
+                val p = r.activityInfo.packageName
+                if (p != ctx.packageName && !out.containsKey(p)) out[p] = r.loadLabel(pm).toString()
+            }
+        return out.map { it.key to it.value }
+    }
+    private fun label(p: String) = try { pm.getApplicationLabel(pm.getApplicationInfo(p, 0)).toString() } catch (e: Exception) { p }
+
+    /** Names the user may say: app labels and favourite / popular channel names (for the speech recognizer). */
+    fun hints(): String {
+        val ch = Channels.list.ifEmpty { Channels.cached(ctx, anyAge = true) ?: emptyList() }.also { if (Channels.list.isEmpty()) Channels.list = it }
+        val fav = try { Channels.favList(ctx).map { it.name } } catch (e: Exception) { emptyList() }
+        return (apps().map { it.second } + fav).distinct().joinToString(", ").take(1500)   // only a few names: a long list makes the recognizer "hear" them
+    }
+
+    /** The app's own search screen, if it has one (ACTION_SEARCH): works for any app that supports it. */
+    private fun searchActivity(p: String) = pm.queryIntentActivities(Intent(Intent.ACTION_SEARCH).setPackage(p), 0).firstOrNull()?.activityInfo
+
+    /** Rough phonetic key: transliteration differences (й/ий/ый, х/kh, и/і/y) do not matter. */
+    private fun skel(s: String): String {
+        var x = Channels.norm(s)
+        for ((a, b) in listOf("shch" to "sh", "kh" to "h", "ts" to "c", "yy" to "i", "iy" to "i", "yi" to "i", "ij" to "i", "yu" to "u", "ya" to "a", "ye" to "e", "j" to "i", "y" to "i", "w" to "v", "x" to "ks"))
+            x = x.replace(a, b)
+        return x.replace(Regex("(.)\\1+"), "$1")
+    }
+    private fun similarity(a: String, b: String): Double {
+        if (a == b) return 1.0
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        if (minOf(a.length, b.length) >= 4 && (b.startsWith(a) || a.startsWith(b))) return 0.92
+        if (minOf(a.length, b.length) >= 5 && (a in b || b in a)) return 0.85
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = d[0]; d[0] = i
+            for (j in 1..b.length) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1); prev = t }
+        }
+        return 1.0 - d[b.length].toDouble() / maxOf(a.length, b.length)
+    }
+
+    /** Installed apps by what they hold, guessed from package and name (works for any app the user installs later). */
+    private fun mediaApps(): String {
+        val all = apps()
+        fun pick(r: Regex) = all.filter { r.containsMatchIn(it.first + " " + it.second.lowercase()) }.joinToString(", ") { "${it.second} (${it.first})" }
+        val anime = pick(Regex("anixart|anime|anilibria|animego|shikimori|crunchyroll|jutsu|аниме|аніме", RegexOption.IGNORE_CASE))
+        val films = pick(Regex("rezka|kino|film|movie|lampa|filmix|kinopub|cinema|netflix|primevideo|amazon\\.avod|disney|hbo|\\bmax\\b|megogo|sweet\\.?tv|kyivstar|okko|ivi|kinopoisk|wink|start\\.ru|apple\\.atve|plex|jellyfin|emby|stremio|кино|фильм|фільм|zona|hdvideo", RegexOption.IGNORE_CASE))
+        val streams = pick(Regex("twitch|kick\\.|trovo|vkplay|vk\\.live", RegexOption.IGNORE_CASE))
+        return buildString {
+            if (anime.isNotEmpty()) append("\nAnime apps here: $anime.")
+            if (films.isNotEmpty()) append("\nFilm and series apps here: $films.")
+            if (streams.isNotEmpty()) append("\nLive streaming apps here: $streams (streamers, live streams).")
+            append("\nWhere content goes: anime -> an anime app; films and series -> a film/series app; a streamer or live stream -> a streaming app; clips, music, trailers, bloggers -> YouTube. " +
+                "If the user names the app, use it. If several installed apps fit and the user did not say which, and the watch log below does not show where this title was watched, ask ONE short question naming those apps (e.g. «Где включить: Twitch или YouTube?») and wait for the answer; do nothing before it. If only one fits, use it without asking.")
+        }
+    }
+
+    /** What was played through the assistant (title, app, season, episode), newest last: lets "включи наруто" continue where the user is. */
+    private fun watchLog(): String {
+        val a = try { JSONArray(AiSession.prefs().getString("watch_log", "[]")) } catch (e: Exception) { JSONArray() }
+        if (a.length() == 0) return ""
+        return "\nWatch log (what you started before, newest last): " + (0 until a.length()).joinToString("; ") { i ->
+            val o = a.getJSONObject(i); "${o.optString("title")} in ${o.optString("app")}" + (o.optString("season").takeIf { it.isNotBlank() }?.let { ", season $it" } ?: "") +
+                (o.optString("episode").takeIf { it.isNotBlank() }?.let { ", episode $it" } ?: "") + (o.optString("voice").takeIf { it.isNotBlank() }?.let { ", voice-over $it" } ?: "") + " (${o.optString("date")})"
+        }
+    }
+    private fun rememberWatch(a: JSONObject): JSONObject {
+        val arr = try { JSONArray(AiSession.prefs().getString("watch_log", "[]")) } catch (e: Exception) { JSONArray() }
+        val title = a.optString("title").trim(); if (title.isEmpty()) return err("title is empty")
+        val keep = JSONArray()
+        for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); if (!o.optString("title").equals(title, true)) keep.put(o) }
+        keep.put(JSONObject().put("title", title).put("app", a.optString("app")).put("season", a.optString("season")).put("episode", a.optString("episode")).put("voice", a.optString("voice"))
+            .put("date", java.text.SimpleDateFormat("d.MM", java.util.Locale.US).format(java.util.Date())))
+        val out = JSONArray(); for (i in maxOf(0, keep.length() - 25) until keep.length()) out.put(keep.get(i))
+        AiSession.prefs().edit().putString("watch_log", out.toString()).apply()
+        return ok("remembered")
+    }
+    private fun channelNames(): String {
+        val ch = Channels.list.ifEmpty { Channels.cached(ctx, anyAge = true) ?: emptyList() }.also { if (Channels.list.isEmpty()) Channels.list = it }
+        val fav = try { Channels.favList(ctx) } catch (e: Exception) { emptyList() }
+        return (fav + ch).map { it.name }.distinct().joinToString(", ").take(5000)
+    }
+    fun system(fg: String?): String {
+        val now = java.text.SimpleDateFormat("d MMMM yyyy, HH:mm, EEEE", java.util.Locale("ru")).format(java.util.Date())
+        val screen = when (fg) { null, ctx.packageName -> "the launcher's home screen"; else -> "${label(fg)} ($fg)" }
+        return "You are the voice assistant (Gemini) built into the Glass launcher on the user's Android TV in Ukraine. You are not Salute, Alice or Sber. Now: $now, Europe/Kyiv.\n" +
+            "Your built-in knowledge is out of date. For anything that may have changed (news, events, people, prices, exchange rates, weather, sports, releases, versions, schedules, anything 'latest', 'new' or 'current') call web_search first and answer from its results (PAGE sections hold the text of the top pages, take exact figures from there; use read_page for another link if needed), checking dates against today. Never say you have no internet access or cannot find data before you have tried search and read_page.\n" +
+            "You control this TV with functions. When the user asks to do something (open, launch, turn on/off, play, find, switch, volume, VPN, settings), do it with functions instead of explaining how. " +
+            "WATCHING (films, series, anime, streams): pick the app by the rules below, open_app, then app_search if has_search, otherwise its search button/field (click, type_text with submit), open the best matching title, and KEEP GOING until the video is actually playing: a title page, a season picker, an episode list, a voice-over/translation/player/server/quality chooser are NOT the end, press through them (click the play/watch/Смотреть button, the season, the episode, the first voice-over, quality 720p or the closest below). Check the screen after each step; stop only when the screen is a player (no lists, playback controls or an empty screen with time). Never reply before that, unless the title truly does not exist in the app. " +
+            "Seasons: in many apps (Anixart and other anime apps especially) every season or part is a SEPARATE title with its own name. Use your knowledge of the franchise to find which title is the asked season (e.g. Наруто season 2 = «Наруто: Ураганные хроники» / Naruto Shippuden; Атака титанов season 4 = «Атака титанов: Финал»; Ван-Пис is one long title) and search that title; if unsure, open the franchise's titles in the search results and compare by year and episode count. In apps with one page per series (HDrezka, Netflix...), choose the season in its season tab/list/dropdown, then the episode. In HDrezka-like apps the season list depends on the chosen voice-over (озвучка / перевод): if the wanted season is missing, open the voice-over list and pick another one (try the big ones first: LostFilm, HDrezka Studio, Кубик в Кубе, NewStudio, Пифагор, Дубляж, Оригинал), then open the season list again; repeat until the season is there. Clicking a dropdown (e.g. \"Сезон 9\") opens its list, then click the wanted item in it. " +
+            "Episode lists: find the episode by its text (\"Серия 5\" / \"5 серия\" / \"Эпизод 5\" / just 5); if not visible, scroll with key down/right and look again. " +
+            "Continue watching: when the user names a series/anime without an episode (or says продолжи / дальше / следующую), play the episode that is next in the queue: if the app shows where the user stopped (Продолжить, a watched mark, a progress bar, История), use that; otherwise take the watch log below and play the episode after the last one logged (same season), or episode 1 if it is not in the log. Say which season and episode you started. " +
+            "After a film/episode starts playing, call remember_watch with the title as the user knows it, the app label, season, episode and the voice-over you chose. Voice-over: if the user names one (\"в LostFilm\", \"с озвучкой Кубик в Кубе\", \"в оригинале\"), use it and remember it: from then on it is the main one for that title (and the default for new titles in that app); otherwise, for a title in the watch log use the same voice-over again; for a new title in an app use the voice-over most used in that app in the log; only if neither fits take the first one that has the needed season. " +
+            "Prefer click by text over arrow keys; use arrows only when click fails. Buttons without text are listed as icon <name> (e.g. icon search IB = search): click them by that text. Streaming apps like Twitch are web apps: their screen still lists texts, search through their search icon. YouTube is for clips, music, trailers, bloggers. " +
+            "Be quick: click and key already return the new screen, do not call screen right after them; do not explain steps, just do them. Never reply that it is done or playing unless the last screen is the player; if you really cannot get there, say exactly where you stopped and why. " +
+            "Use the direct functions when they fit: youtube_play for any video or music, tv_channel for live TV channels (Первый, Мир, Дом кино... ; if it answers with the closest names, retry with the right one). Anything else works in ANY installed app, also ones you have never seen: open_app (it returns the screen and whether the app has_search), then app_search if it has search, else operate the app like a person with a remote: read the screen, click items by their text, type_text into fields, key up/down/left/right/ok to move focus on TV-style screens, back to go back. Check the screen after each step. " +
+            "Opening an app is only the first step: if the user asked for something inside it (connect a VPN, find a film, turn a setting on), keep going with screen and click until it is actually done, and only then reply. If a system dialog asks for permission for what the user requested, accept it.\n" +
+            "After an action reply with one short sentence. Otherwise answer briefly (1-3 sentences), plain text, no markdown or links, in the user's language (Russian, Ukrainian or English).\nLauncher settings you can change yourself: weather city (set_weather_city; it also sets the clock time zone), wallpaper (set_wallpaper). Never press the home key to go to the launcher: use open_app with package com.tilecha.glass or key home (it opens the launcher safely).\n" +
+            "On screen now: $screen.\nInstalled apps (label: package): " + apps().joinToString("; ") { "${it.second}: ${it.first}" } +
+            mediaApps() + watchLog() + "\nLive TV channels that work now (favourites first): " + channelNames() + "\nUse tv_channel only when the request clearly names one of these channels (or says канал / телеканал / эфир). Anything else (a blogger, show, song, film, YouTube channel, unknown word) goes to youtube_play or the matching app, never to a random TV channel."
+    }
+
+    fun decls(): JSONArray {
+        fun f(name: String, desc: String, vararg ps: Triple<String, String, String>, req: List<String> = ps.map { it.first }): JSONObject {
+            val o = JSONObject().put("name", name).put("description", desc)
+            if (ps.isNotEmpty()) {
+                val props = JSONObject()
+                for ((n, t, d) in ps) props.put(n, JSONObject().put("type", t).put("description", d))
+                o.put("parameters", JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(req)))
+            }
+            return o
+        }
+        fun s(n: String, d: String) = Triple(n, "string", d)
+        return JSONArray()
+            .put(f("web_search", "Search the internet for fresh information.", s("query", "search query in the best language for the topic"), Triple("news", "boolean", "true for news and recent events"), req = listOf("query")))
+            .put(f("read_page", "Read the text of a web page (e.g. a link from web_search results) when the snippets are not enough.", s("url", "page URL")))
+            .put(f("open_app", "Open an installed app.", s("package", "package name from the installed apps list")))
+            .put(f("youtube_play", "Find and immediately play a video, song, music mix, stream or channel on YouTube (in the TV's YouTube app).", s("query", "what to search on YouTube")))
+            .put(f("youtube_search", "Open YouTube search results for a query (when the user wants to choose).", s("query", "search query")))
+            .put(f("tv_channel", "Play a live TV channel from the launcher's channel list.", s("name", "channel name, any language")))
+            .put(f("app_search", "Search inside any installed app that supports system search (films, shows, music, channels...). open_app tells whether the app has_search.", s("package", "package name"), s("query", "what to search")))
+            .put(f("open_link", "Open a link or deep link (https://... or app scheme) in a specific app or the default one.", s("url", "URL"), s("package", "optional package name"), req = listOf("url")))
+            .put(f("screen", "Read what is on the TV screen now: texts, buttons, fields of the app in front."))
+            .put(f("click", "Click a button or item on the screen by its visible text.", s("text", "visible text or part of it")))
+            .put(f("type_text", "Type text into the focused or first text field on screen.", s("text", "text"), Triple("submit", "boolean", "press Enter/search after typing"), req = listOf("text")))
+            .put(f("key", "Press a remote key. Arrows and ok move focus and press the focused item (returns the screen after).", s("name", "one of: up, down, left, right, ok, menu, back, home, play_pause, next, previous, stop, volume_up, volume_down, mute")))
+            .put(f("set_volume", "Set the TV volume.", Triple("percent", "integer", "0-100")))
+            .put(f("open_url", "Open a web page in the browser.", s("url", "full URL")))
+            .put(f("app_theme", "Switch the system dark/light theme for all apps.", Triple("dark", "boolean", "true = dark, false = light")))
+            .put(f("remember_watch", "Remember what was just started playing, so later you can continue the series where the user is.", s("title", "title as the user calls it"), s("app", "app label"), s("season", "season number or empty"), s("episode", "episode number or empty"), s("voice", "the voice-over / translation that was chosen, or empty"), req = listOf("title", "app")))
+            .put(f("set_weather_city", "Change the launcher weather city (any city in the world). Also moves the clock to its time zone.", s("city", "city name, any language")))
+            .put(f("set_wallpaper", "Change the launcher wallpaper.", s("name", "one of: " + THEMES.joinToString(", ") { it.name })))
+    }
+
+    private fun ok(msg: String = "done") = JSONObject().put("result", msg)
+    private fun err(msg: String) = JSONObject().put("error", msg)
+
+    fun call(name: String, a: JSONObject): JSONObject {
+        if (!alive()) return err("cancelled: the user asked something new")
+        return when (name) {
+            "web_search" -> JSONObject().put("results", Gemini.webSearch(a.optString("query"), a.optBoolean("news")).ifEmpty { "nothing found" })
+                .also { if (++searches >= 3) it.put("note", "Search limit reached. Answer now from what you have; if the exact figure is missing, say what you found.") }
+            "read_page" -> JSONObject().put("text", Gemini.pageText(a.optString("url"), null, 4000).ifEmpty { "empty page" })
+            "open_app" -> {
+                val want = a.optString("package")
+                if (want == ctx.packageName || want.equals("glass", true)) { start(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)); return ok("launcher home screen") }
+                val p = apps().firstOrNull { it.first == want }?.first ?: apps().firstOrNull { it.second.equals(want, true) || want.lowercase() in it.second.lowercase() }?.first
+                    ?: return err("not installed: $want")
+                val i = pm.getLeanbackLaunchIntentForPackage(p) ?: pm.getLaunchIntentForPackage(p) ?: return err("cannot launch $p")
+                start(i); leaveAndSettle()
+                ok("opened ${label(p)}").put("has_search", searchActivity(p) != null).put("screen", GlassAccess.inst?.dump() ?: "")
+            }
+            "youtube_play" -> {
+                val q = a.optString("query")
+                val (id, title) = ytFirst(q) ?: return err("no video found for $q")
+                start(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id")).also { i -> ytPkg()?.let { i.setPackage(it) } })
+                ok("playing: $title")
+            }
+            "youtube_search" -> {
+                val q = a.optString("query")
+                start(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))).also { i -> ytPkg()?.let { i.setPackage(it) } })
+                ok("search opened")
+            }
+            "tv_channel" -> channel(a.optString("name"))
+            "app_search" -> {
+                val p = a.optString("package"); val q = a.optString("query")
+                val act = searchActivity(p) ?: return err("this app has no search entry point: open it and use its search field (screen, click, type_text with submit)")
+                start(Intent(Intent.ACTION_SEARCH).setClassName(act.packageName, act.name).putExtra(android.app.SearchManager.QUERY, q).putExtra("query", q)); leaveAndSettle()
+                ok("searched $q in ${label(p)}").put("screen", GlassAccess.inst?.dump() ?: "")
+            }
+            "open_link" -> {
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse(a.optString("url")))
+                a.optString("package").takeIf { it.isNotBlank() }?.let { i.setPackage(it) }
+                if (pm.queryIntentActivities(i, 0).isEmpty()) return err("no app handles this link")
+                start(i); leaveAndSettle(); ok("opened").put("screen", GlassAccess.inst?.dump() ?: "")
+            }
+            "screen" -> { leaveAndSettle(); GlassAccess.inst?.dump()?.let { JSONObject().put("screen", it) } ?: err("screen reader service is off") }
+            "click" -> { leaveAndSettle(); val r = GlassAccess.inst?.click(a.optString("text")) ?: return err("screen reader service is off"); Thread.sleep(700); (if (r.startsWith("clicked") || r.startsWith("tapped")) ok(r) else err(r)).put("screen", GlassAccess.inst?.dump() ?: "") }
+            "type_text" -> { leaveAndSettle(); val r = GlassAccess.inst?.type(a.optString("text"), a.optBoolean("submit")) ?: return err("screen reader service is off"); if (a.optBoolean("submit")) Thread.sleep(900); (if (r == "typed") ok(r) else err(r)).put("screen", GlassAccess.inst?.dump() ?: "") }
+            "key" -> key(a.optString("name"))
+            "set_volume" -> {
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * a.optInt("percent").coerceIn(0, 100) / 100f).roundToInt(), AudioManager.FLAG_SHOW_UI)
+                ok()
+            }
+            "open_url" -> {
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse(a.optString("url")))
+                if (installed("com.phlox.tvwebbrowser")) i.setPackage("com.phlox.tvwebbrowser")
+                start(i); ok()
+            }
+            "remember_watch" -> rememberWatch(a)
+            "set_weather_city" -> setCity(a.optString("city"))
+            "set_wallpaper" -> {
+                val n = a.optString("name").trim()
+                val i = THEMES.indexOfFirst { it.name.equals(n, true) }.takeIf { it >= 0 } ?: THEMES.indexOfFirst { En.t(it.name).equals(n, true) }
+                if (i < 0) err("unknown wallpaper: $n") else { AiSession.prefs().edit().putInt("theme", i).remove("wall_img").apply(); ok("wallpaper ${THEMES[i].name}: the home screen shows it when the user returns there") }
+            }
+            "app_theme" -> {
+                val dark = a.optBoolean("dark")
+                if (Shell.run(ctx, "cmd uimode night " + if (dark) "yes" else "no") == null) err("not available")
+                else { AiSession.prefs().edit().putInt("sys_night", if (dark) 1 else 0).apply(); ok() }
+            }
+            else -> err("unknown function")
+        }
+    }
+
+    /** Weather city by name (Open-Meteo geocoding), and the system time zone with it when the clock follows the city. */
+    private fun setCity(q: String): JSONObject {
+        if (q.isBlank()) return err("no city")
+        val j = try {
+            val c = URL("https://geocoding-api.open-meteo.com/v1/search?count=1&format=json&language=ru&name=" + Uri.encode(q.trim())).openConnection() as HttpURLConnection
+            c.connectTimeout = 8000; c.readTimeout = 8000
+            JSONObject(c.inputStream.bufferedReader().readText()).optJSONArray("results")?.optJSONObject(0)
+        } catch (e: Exception) { return err("weather service not reachable") } ?: return err("city not found: $q. Try again with the name written in the local language and alphabet (e.g. Київ, Львів, München)")
+        val p = AiSession.prefs()
+        p.edit().putString("city_name", j.optString("name")).putString("city_lat", j.getDouble("latitude").toString()).putString("city_lon", j.getDouble("longitude").toString()).apply()
+        var tz = j.optString("timezone")
+        if (tz !in java.util.TimeZone.getAvailableIDs()) tz = mapOf("Europe/Kyiv" to "Europe/Kiev")[tz] ?: tz
+        var tzNote = ""
+        if (p.getBoolean("tz_auto", true) && Regex("[A-Za-z][A-Za-z0-9_+\\-/]{1,40}").matches(tz) && tz in java.util.TimeZone.getAvailableIDs() && java.util.TimeZone.getDefault().id != tz)
+            tzNote = if (Shell.run(ctx, "service call alarm 3 s16 $tz") != null) ", clock time zone $tz" else ""
+        return ok("weather city ${j.optString("name")}, ${j.optString("country")}$tzNote")
+    }
+
+    private fun installed(p: String) = try { pm.getApplicationInfo(p, 0).enabled } catch (e: Exception) { false }
+    private fun ytPkg() = listOf("org.smarttube.stable", "org.smarttube.beta", "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv", "com.google.android.youtube.tv").firstOrNull { installed(it) }
+
+    /** Opens something new: the app comes up first, then the overlay goes (no flash of the app behind). */
+    private fun start(i: Intent) {
+        if (!alive()) return
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val l = CountDownLatch(1)
+        ui.post { try { ctx.startActivity(i) } catch (e: Exception) { }; l.countDown() }
+        l.await(2, TimeUnit.SECONDS)
+        launchedAt = System.currentTimeMillis()
+        Thread.sleep(250); leave()
+    }
+    private fun leave() {
+        if (AiSession.panel == null) return
+        val l = CountDownLatch(1)
+        ui.post { AiSession.panel?.leave(); AiSession.panel = null; l.countDown() }
+        l.await(2, TimeUnit.SECONDS); Thread.sleep(400)
+    }
+    /** Before reading the screen: no overlay on top, and an app that was just opened has had time to draw. */
+    private fun leaveAndSettle() {
+        leave()
+        val wait = 1800 - (System.currentTimeMillis() - launchedAt)
+        if (wait > 0) Thread.sleep(wait)
+    }
+
+    private fun key(n: String): JSONObject {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        fun media(code: Int) { am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)); am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code)) }
+        when (n.lowercase()) {
+            "up", "down", "left", "right", "ok", "menu" -> {
+                leaveAndSettle()
+                val code = mapOf("up" to 19, "down" to 20, "left" to 21, "right" to 22, "ok" to 23, "menu" to 82)[n.lowercase()]!!
+                // an on-screen keyboard would take these keys (ok types a letter): close it first
+                if (GlassAccess.inst?.keyboardShown() == true) { GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(400) }
+                if (!Shell.key(ctx, code)) return err("key press is not available")
+                Thread.sleep(500)
+                return JSONObject().put("result", "pressed").put("screen", GlassAccess.inst?.dump() ?: "")
+            }
+            "back" -> { leave(); GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) ?: return err("screen reader service is off") }
+            // not the Home key: on this TV Home over the launcher switches to the TV input ("no signal")
+            "home" -> start(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            "play_pause", "play", "pause" -> media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            "next" -> media(KeyEvent.KEYCODE_MEDIA_NEXT)
+            "previous" -> media(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            "stop" -> media(KeyEvent.KEYCODE_MEDIA_STOP)
+            "volume_up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            "volume_down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            "mute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+            else -> return err("unknown key $n")
+        }
+        return ok()
+    }
+
+    private fun channel(name: String): JSONObject {
+        val list = Channels.list.ifEmpty { Channels.cached(ctx, anyAge = true) ?: emptyList() }
+        if (list.isEmpty()) return err("the channel list is not loaded yet: ask the user to open 'ТВ-каналы' once")
+        val w = skel(name.replace(Regex("(?i)\\b(канал|телеканал|channel|hd)\\b"), ""))
+        val ranked = list.indices.map { it to similarity(w, skel(it.let { i -> list[i].name }.replace(Regex("(?i)\\bhd\\b"), ""))) }
+            .sortedWith(compareByDescending<Pair<Int, Double>> { it.second }.thenBy { if (Channels.isFav(ctx, list[it.first])) 0 else 1 })
+        val best = ranked.firstOrNull()
+        if (best == null || best.second < 0.8)
+            return err("no channel matches '$name' among the working channels. Closest: " + ranked.take(8).joinToString(", ") { list[it.first].name } +
+                ". Call tv_channel again only if one of them is clearly the SAME channel written differently (not just a similar word); otherwise tell the user this channel is not available right now and name 2-3 close ones.")
+        val hit = best.first
+        Channels.list = list; Channels.playing = list
+        start(Intent(ctx, LiveTvActivity::class.java).putExtra("idx", hit))
+        return ok("playing ${list[hit].name}")
+    }
+
+    /** First video of a YouTube search (id, title). */
+    private fun ytFirst(q: String): Pair<String, String>? = try {
+        val c = URL("https://www.youtube.com/results?search_query=" + Uri.encode(q) + "&hl=ru").openConnection() as HttpURLConnection
+        c.connectTimeout = 6000; c.readTimeout = 9000
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36")
+        c.setRequestProperty("Accept-Language", "ru,uk;q=0.9,en;q=0.8")
+        val h = c.inputStream.bufferedReader().readText()
+        val m = Regex("\"videoRenderer\":\\{\"videoId\":\"([A-Za-z0-9_-]{11})\".{0,800}?\"title\":\\{\"runs\":\\[\\{\"text\":\"(.*?)\"", RegexOption.DOT_MATCHES_ALL).find(h)
+        if (m != null) m.groupValues[1] to m.groupValues[2]
+        else Regex("\"videoId\":\"([A-Za-z0-9_-]{11})\"").find(h)?.let { it.groupValues[1] to q }
+    } catch (e: Exception) { null }
+}
+
+/**
+ * Accessibility service: owns the remote's mic key everywhere.
+ * Text field focused in any app -> voice typing into it. Otherwise -> the assistant overlay over the current app.
+ * Also the assistant's eyes and hands in other apps (screen, click, type).
+ */
+class GlassAccess : AccessibilityService() {
+    companion object {
+        @Volatile var inst: GlassAccess? = null; @Volatile private var watching = false
+        const val OLD_LAUNCHER = "com.cvte.tv.launcher.space"
+        /** Set when the user opens the stock launcher on purpose; cleared when another app comes up. */
+        @Volatile var oldAllowed = false
+        /** Every other home screen on this TV (the firmware's launcher; CVTE: com.cvte.tv.launcher.space), found once. */
+        @Volatile private var stock: Set<String>? = null
+        fun stockLaunchers(ctx: Context): Set<String> = stock ?: ctx.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).map { it.activityInfo.packageName }
+            .filter { it != ctx.packageName && !it.contains("settings") && !it.contains("provision") }.toSet().also { stock = it }
+    }
+    private val ui = Handler(Looper.getMainLooper())
+    @Volatile var lastPkg: String? = null; private set
+    private var dictating = false
+    private val dictRec = VoiceRec({ }, { wav -> ui.post { dictated(wav) } })
+    private var dictNode: AccessibilityNodeInfo? = null
+
+    override fun onServiceConnected() {
+        inst = this; AiSession.init(this)
+        if (!watching) { watching = true; Shell.watchMicKey(applicationContext) { down -> ui.post { inst?.let { if (down) it.micDown() else it.micUp() } } } }
+    }
+    override fun onDestroy() { if (inst === this) inst = null; hideBubble(); super.onDestroy() }
+    override fun onInterrupt() {}
+
+    override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val p = e.packageName?.toString() ?: return
+        val cls = e.className?.toString() ?: ""
+        if (cls == AssistActivity::class.java.name || p == "com.android.systemui" || cls.startsWith("android.widget") || cls.startsWith("android.app.Dialog")) return
+        if (p.contains("keyboard") || p.contains("inputmethod")) return
+        // CVTE firmware turns Google Play services back on whenever the TV input is left ("cvte enable com.google.android.gms"): off again right after
+        if (lastPkg == "com.cvte.tv.setting" && p != lastPkg) ui.postDelayed({ thread { KeepOff.enforce(this, force = true) } }, 2500)
+        // the stock launcher must not come up by itself (after a reboot, a firmware service, a crash...):
+        // only when opened on purpose from our menu or from Activity Launcher. It stays installed and enabled as the safety net.
+        if (p in stockLaunchers(this)) {
+            if (!oldAllowed && lastPkg != "de.szalkowski.activitylauncher") {
+                android.util.Log.i("GlassAI", "stock launcher came up by itself, back to Glass")
+                ui.postDelayed({ try { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) } catch (x: Exception) { } }, 150)
+                ui.postDelayed({ thread { LauncherMode.stopStock(this) } }, 1500)   // and out of memory
+                return
+            }
+        } else oldAllowed = false
+        lastPkg = p
+    }
+
+    override fun onKeyEvent(e: KeyEvent): Boolean {
+        if (e.keyCode != KeyEvent.KEYCODE_VOICE_ASSIST && e.keyCode != KeyEvent.KEYCODE_ASSIST) return false
+        // on TVs where the mic key reaches apps: hold-to-talk from here (the kernel watcher may report the same press)
+        val now = System.currentTimeMillis()
+        if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0 && now - downAt > 1000) ui.post { micDown() }
+        if (e.action == KeyEvent.ACTION_UP && now - lastUp > 1000) ui.post { micUp() }
+        return true
+    }
+
+    private fun onMic() {
+        if (dictating) { dictRec.stop(); return }
+        if (AiSession.panel != null) { AiSession.mic(); return }
+        val f = focusedField()
+        android.util.Log.i("GlassAI", "mic: field=${f?.className} in ${f?.packageName}, fg=$lastPkg")
+        if (f != null) { dictate(f); return }
+        AiSession.stopVoice()
+        startActivity(Intent(this, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("listen", true).putExtra("fg", lastPkg))
+    }
+
+
+    // ---------- hold-to-talk (the mic key read from the kernel, see Shell.watchMicKey) ----------
+    @Volatile private var downAt = 0L
+    @Volatile private var stopPress = false
+    @Volatile private var lastUp = 0L
+    @Volatile private var holdUntil = 0L
+    @Volatile var holdField = false; private set
+    /** The firmware's own mic intent (sent on release) belongs to a press we already handled. */
+    fun inHold() = System.currentTimeMillis() < holdUntil
+
+    /** First press of the current hold: many RF remotes repeat press/release pairs while the key is held. */
+    @Volatile private var pressStart = 0L
+    @Volatile private var repeats = 0
+    private val releaseRun = Runnable { release() }
+
+    private fun micDown() {
+        val t = System.currentTimeMillis()
+        if (lastUp < downAt && t - downAt < 1000) return   // the same press reported twice (kernel + key event)
+        // a press right after a release is the same hold (auto-repeat), not a new press
+        if (pressStart > 0 && lastUp >= downAt && t - lastUp < 700) { downAt = t; repeats++; holdUntil = t + 60_000; ui.removeCallbacks(releaseRun); return }
+        downAt = t; pressStart = t; repeats = 0; holdUntil = downAt + 60_000
+        stopPress = dictating || (AiSession.panel != null && AiSession.listening)
+        if (dictating) { holdField = true; dictRec.stop(); return }
+        if (AiSession.panel != null) { holdField = false; AiSession.holdStart(); return }
+        val f = focusedField()
+        android.util.Log.i("GlassAI", "mic down: field=${f?.className} in ${f?.packageName}, fg=$lastPkg")
+        if (f != null) { holdField = true; dictRec.holdMode = true; dictate(f); return }
+        holdField = false
+        AiSession.holdStart()
+        startActivity(Intent(this, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("fg", lastPkg))
+    }
+    private fun micUp() {
+        val now = System.currentTimeMillis()
+        if (lastUp > downAt) return   // release already handled
+        lastUp = now
+        // decide 0.7 s later: another press by then means the key is still held (auto-repeat)
+        ui.removeCallbacks(releaseRun); ui.postDelayed(releaseRun, 700)
+    }
+    /** The key is really released: a short single press keeps listening until a pause, a hold stops now. */
+    private fun release() {
+        val start = pressStart; pressStart = 0
+        holdUntil = System.currentTimeMillis() + 2500
+        val tap = repeats == 0 && lastUp - start < 300
+        android.util.Log.i("GlassAI", "mic release: tap=$tap repeats=$repeats held=${lastUp - start} ms")
+        if (stopPress) { stopPress = false; return }   // this press only stopped the recording
+        if (dictating) { if (tap) dictRec.holdMode = false else dictRec.stop(); return }
+        AiSession.holdEnd(tap)
+    }
+    /** Mic key while no assistant is open: true if it went to voice typing (a field is focused, or typing is in progress). */
+    fun micForField(): Boolean {
+        if (dictating) { dictRec.stop(); return true }
+        val f = focusedField() ?: return false
+        android.util.Log.i("GlassAI", "mic -> voice typing into ${f.className} of ${f.packageName}")
+        dictRec.holdMode = false; dictate(f); return true
+    }
+
+    /** A text field that has input focus, in any window (the keyboard is a window of its own). */
+    private fun focusedField(): AccessibilityNodeInfo? {
+        val f = try { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (e: Exception) { null }
+        if (f != null && (f.isEditable || f.className?.toString()?.contains("EditText") == true)) return f
+        fun walk(x: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (x == null) return null
+            if (x.isFocused && x.isEditable) return x
+            for (i in 0 until x.childCount) walk(x.getChild(i))?.let { return it }
+            return null
+        }
+        val roots = try { windows.mapNotNull { it.root } } catch (e: Exception) { emptyList() } + listOfNotNull(rootInActiveWindow)
+        for (r in roots) walk(r)?.let { return it }
+        return null
+    }
+
+    // ---------- voice typing ----------
+    private fun dictate(node: AccessibilityNodeInfo) {
+        AiSession.stopVoice()
+        dictating = true; dictNode = node
+        bubble(AiSession.L("🎤 Говорите…", "🎤 Говоріть…"), 0)
+        dictRec.start()
+    }
+    private fun dictated(wav: ByteArray?) {
+        dictating = false
+        val node = dictNode; dictNode = null
+        if (wav == null || node == null) { bubble(AiSession.L("Не расслышал", "Не розчув"), 1500); return }
+        bubble(AiSession.L("Распознаю…", "Розпізнаю…"), 0)
+        val p = AiSession.prefs(); val k = p.getString("gemini_key", "")?.trim().orEmpty()
+        thread {
+            val t = try { Gemini.transcribe(p, k, wav) } catch (e: Exception) { "" }
+            ui.post {
+                if (t.isBlank()) { bubble(AiSession.L("Не расслышал", "Не розчув"), 1500); return@post }
+                node.refresh()
+                setText(node, t, true)
+                bubble(t, 1800)
+            }
+        }
+    }
+    private fun setText(n: AccessibilityNodeInfo, t: String, submit: Boolean): Boolean {
+        val ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) })
+        if (ok) n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, t.length); putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, t.length) })
+        if (ok && submit && android.os.Build.VERSION.SDK_INT >= 30) n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        return ok
+    }
+
+    // ---------- the assistant's eyes and hands ----------
+    /** A blurred picture of the screen under the assistant (Android 11+), so its panel is real glass over any app. */
+    fun blurredScreen(done: (Pair<Bitmap, Bitmap>?) -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT < 30) { done(null); return }
+        try {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    thread {
+                        val out = try {
+                            val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                            val sw = hw?.copy(Bitmap.Config.ARGB_8888, false); r.hardwareBuffer.close()
+                            sw?.let { s -> val soft = LiquidLens.soften(s); s.recycle()
+                                soft to Bitmap.createScaledBitmap(soft, maxOf(1, soft.width / 2), maxOf(1, soft.height / 2), true).also { b -> val mb = if (b.isMutable) b else b.copy(Bitmap.Config.ARGB_8888, true); repeat(3) { _ -> Backdrop.boxBlur(mb, 3) } }.let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) } }
+                        } catch (e: Exception) { null }
+                        ui.post { done(out) }
+                    }
+                }
+                override fun onFailure(code: Int) { done(null) }
+            })
+        } catch (e: Exception) { done(null) }
+    }
+
+    fun keyboardShown() = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (e: Exception) { false }
+    /** All visible text under a node, joined (a card: title, episodes, rating). */
+    private fun allText(x: AccessibilityNodeInfo?, sb: StringBuilder = StringBuilder(), depth: Int = 0): String {
+        if (x == null || depth > 6 || sb.length > 160 || !x.isVisibleToUser) return sb.toString()
+        (x.text ?: x.contentDescription)?.toString()?.replace('\n', ' ')?.trim()?.takeIf { it.isNotEmpty() }?.let { if (sb.isNotEmpty()) sb.append(" · "); sb.append(it) }
+        for (i in 0 until x.childCount) allText(x.getChild(i), sb, depth + 1)
+        return sb.toString()
+    }
+    private fun clickable(x: AccessibilityNodeInfo) = !x.isEditable && (x.isClickable || x.isCheckable || x.isFocusable)
+    /** A card: clickable, with a few texts inside (a focusable list or panel is not one). */
+    private fun card(x: AccessibilityNodeInfo) = x.isClickable && !x.isEditable && x.childCount in 1..12 && !(x.className?.toString().orEmpty().let { "Recycler" in it || "ListView" in it || "ScrollView" in it || "GridView" in it })
+    /** An icon button without text: named after its view id ("icon search IB"), so it can be found and clicked. */
+    private fun iconName(x: AccessibilityNodeInfo): String? =
+        if (!clickable(x)) null else x.viewIdResourceName?.substringAfter(":id/")?.replace('_', ' ')?.trim()?.takeIf { it.isNotEmpty() }?.let { "icon $it" }
+
+    /** The app windows on screen, topmost first: a dropdown or dialog is its own window above the app (seasons, voice-overs). */
+    private fun appRoots(): List<AccessibilityNodeInfo> {
+        val ws = try { windows } catch (e: Exception) { emptyList() }
+        val r = ws.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }.mapNotNull { it.root }.filter { it.packageName != packageName }
+        return r.ifEmpty { listOfNotNull(rootInActiveWindow) }
+    }
+
+    fun dump(): String {
+        val roots = appRoots(); val root = roots.firstOrNull() ?: return "no window"
+        val sb = StringBuilder("App: ${root.packageName}\n"); var n = 0
+        fun walk(x: AccessibilityNodeInfo?) {
+            if (x == null || n > 90 || sb.length > 4500) return
+            if (!x.isVisibleToUser) return
+            val own = (x.text ?: x.contentDescription ?: x.hintText)?.toString()?.replace('\n', ' ')?.trim()?.take(80)
+            // a clickable card with texts inside: one line, so the model can click it by any of its words
+            val t = (if (card(x)) allText(x).take(110).ifEmpty { own } else own).let { if (it.isNullOrEmpty()) iconName(x) else it }
+            if (!t.isNullOrEmpty() || x.isEditable) {
+                val tag = buildString {
+                    if (x.isEditable) append("[field]") else if (x.isClickable || x.isCheckable) append("[button]") else if (x.isFocusable) append("[item]")
+                    if (x.isFocused) append("[focused]"); if (x.isChecked) append("[on]"); if (x.isSelected) append("[selected]")
+                }
+                sb.append(tag).append(' ').append(t ?: "(empty)").append('\n'); n++
+                if (card(x) && !t.isNullOrEmpty()) return
+            }
+            for (i in 0 until x.childCount) walk(x.getChild(i))
+        }
+        for ((wi, r) in roots.withIndex()) { if (wi > 0) sb.append("-- under it:\n") else if (roots.size > 1) sb.append("-- popup on top (choose here first):\n"); walk(r) }
+        return sb.toString()
+    }
+
+    /** Clicks what matches [q]: all its words in the item's text (a card counts with all texts inside); exact title first, text fields last. */
+    fun click(q: String): String {
+        val roots = appRoots(); if (roots.isEmpty()) return "no window"; var layer = 0
+        fun norm(s: String) = s.lowercase().replace('ё', 'е').replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        val want = norm(q); if (want.isEmpty()) return "empty text"
+        val words = want.split(' ')
+        var best: AccessibilityNodeInfo? = null; var bestScore = Int.MAX_VALUE
+        fun walk(x: AccessibilityNodeInfo?) {
+            if (x == null || !x.isVisibleToUser) return
+            val own = norm((x.text ?: x.contentDescription)?.toString() ?: "")
+            val full = if (card(x)) norm(allText(x)) else own.ifEmpty { iconName(x)?.let { norm(it) } ?: "" }
+            val hit = words.all { it in full }
+            if (hit && full.isNotEmpty()) {
+                var score = full.length
+                if (own == want || full.startsWith(want)) score -= 1000
+                if (x.isEditable) score += 5000
+                if (!clickable(x)) score += 200
+                score += layer * 3000   // the popup on top wins over the same text in the app under it
+                if (score < bestScore) { best = x; bestScore = score }
+            }
+            for (i in 0 until x.childCount) walk(x.getChild(i))
+        }
+        for ((li, r) in roots.withIndex()) { layer = li; walk(r) }
+        val b = best ?: return "not found on screen: $q"
+        val name = allText(b).take(80).ifEmpty { q }
+        var c: AccessibilityNodeInfo? = b
+        while (c != null && !c.isClickable) c = c.parent
+        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_FOCUS).let { c.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) return "clicked: $name"
+        // TV apps often react only to the remote: move focus onto the item and press OK
+        var f: AccessibilityNodeInfo? = b
+        while (f != null && !f.isFocusable) f = f.parent
+        if (f != null && (f.isFocused || f.performAction(AccessibilityNodeInfo.ACTION_FOCUS))) {
+            Thread.sleep(250)
+            if (Shell.key(this, KeyEvent.KEYCODE_DPAD_CENTER)) return "clicked: $name"
+        }
+        // last resort: a tap on its centre
+        val r = android.graphics.Rect(); b.getBoundsInScreen(r)
+        if (!r.isEmpty && Shell.run(this, "input tap ${r.centerX()} ${r.centerY()}") != null) return "tapped: $name"
+        return "found but could not click: $q. Try moving focus with key up/down/left/right and key ok."
+    }
+
+    fun type(t: String, submit: Boolean): String {
+        var f = try { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (e: Exception) { null }
+        if (f == null || !f.isEditable) {
+            fun first(x: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (x == null) return null; if (x.isEditable && x.isVisibleToUser) return x
+                for (i in 0 until x.childCount) first(x.getChild(i))?.let { return it }; return null
+            }
+            f = first(rootInActiveWindow)
+            f?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        val node = f ?: return "no text field on screen"
+        return if (setText(node, t, submit)) "typed" else "could not type"
+    }
+
+    // ---------- small status bubble over any app ----------
+    private var bubbleView: TextView? = null
+    private val hideRun = Runnable { hideBubble() }
+    fun bubble(text: String, ms: Long) {
+        ui.post {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            val s = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) / 1920f
+            var v = bubbleView
+            if (v == null) {
+                v = TextView(this).apply {
+                    setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_PX, 28 * s); typeface = Fonts.bold
+                    background = GlassUi.solid(s, 30f, 0x55E59BFF)
+                    val p = (30 * s).roundToInt(); setPadding(p, (p * .6f).roundToInt(), p, (p * .6f).roundToInt())
+                    maxWidth = (1300 * s).roundToInt(); setLineSpacing(0f, 1.2f)
+                }
+                val lp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = (60 * s).roundToInt() }
+                try { wm.addView(v, lp); bubbleView = v } catch (e: Exception) { return@post }
+                v.alpha = 0f; v.animate().alpha(1f).setDuration(200).start()
+            }
+            v.text = text
+            ui.removeCallbacks(hideRun)
+            if (ms > 0) ui.postDelayed(hideRun, ms)
+        }
+    }
+    fun hideBubble() {
+        val v = bubbleView ?: return
+        bubbleView = null
+        v.animate().alpha(0f).setDuration(200).withEndAction { try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(v) } catch (e: Exception) { } }.start()
+    }
+}
+
+/** System speech recognizer backed by Gemini: the mic buttons inside other apps (SmartTube, keyboards) use it. */
+class GlassRecognizer : RecognitionService() {
+    private val ui = Handler(Looper.getMainLooper())
+    @Volatile private var gen = 0
+    private var rec: VoiceRec? = null
+
+    override fun onStartListening(intent: Intent?, cb: Callback) {
+        val my = ++gen
+        AiSession.init(this); AiSession.stopVoice()
+        val p = AiSession.prefs(); val k = p.getString("gemini_key", "")?.trim().orEmpty()
+        if (k.isEmpty()) { safe { cb.error(SpeechRecognizer.ERROR_CLIENT) }; return }
+        safe { cb.readyForSpeech(Bundle()) }
+        GlassAccess.inst?.bubble(AiSession.L("🎤 Говорите…", "🎤 Говоріть…"), 0)
+        var began = false
+        rec?.stop()
+        rec = VoiceRec({ l -> ui.post { if (my == gen) { if (!began && l > 0.15f) { began = true; safe { cb.beginningOfSpeech() } }; safe { cb.rmsChanged(l * 10f) } } } }, { wav ->
+            ui.post {
+                if (my != gen) return@post
+                if (wav == null) { GlassAccess.inst?.hideBubble(); safe { cb.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }; return@post }
+                safe { cb.endOfSpeech() }
+                GlassAccess.inst?.bubble(AiSession.L("Распознаю…", "Розпізнаю…"), 0)
+                thread {
+                    val t = try { Gemini.transcribe(p, k, wav) } catch (e: Exception) { "" }
+                    ui.post {
+                        if (my != gen) return@post
+                        if (t.isBlank()) { GlassAccess.inst?.hideBubble(); safe { cb.error(SpeechRecognizer.ERROR_NO_MATCH) }; return@post }
+                        GlassAccess.inst?.bubble(t, 1500)
+                        safe { cb.results(Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(t)); putFloatArray(SpeechRecognizer.CONFIDENCE_SCORES, floatArrayOf(1f)) }) }
+                    }
+                }
+            }
+        }).also { it.start() }
+    }
+    override fun onStopListening(cb: Callback) { rec?.stop() }
+    override fun onCancel(cb: Callback) { gen++; rec?.stop(); GlassAccess.inst?.hideBubble() }
+    private inline fun safe(f: () -> Unit) { try { f() } catch (e: Exception) { } }
+}
+
+/** RecognizerIntent.ACTION_RECOGNIZE_SPEECH for apps that ask for voice input by intent. */
+class VoiceInputActivity : Activity() {
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var label: TextView
+    private lateinit var level: View
+    private var done = false
+    private val rec = VoiceRec({ l -> ui.post { if (::level.isInitialized) level.scaleX = 0.05f + l * 0.95f } }, { wav -> ui.post { recorded(wav) } })
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        AiSession.init(this); AiSession.stopVoice()
+        val s = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) / 1920f
+        fun d(v: Number) = (v.toFloat() * s).roundToInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            background = GlassUi.solid(s, 34f, 0x55E59BFF)
+            setPadding(d(50), d(36), d(50), d(36))
+        }
+        label = TextView(this).apply { setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_PX, 34 * s); typeface = Fonts.bold; text = AiSession.L("🎤 Говорите…", "🎤 Говоріть…") }
+        card.addView(label)
+        level = View(this)
+        level.background = GradientDrawable().apply { setColor(0xFFE59BFF.toInt()); cornerRadius = 4 * s }
+        level.pivotX = 0f; level.scaleX = 0.05f
+        card.addView(level, LinearLayout.LayoutParams(d(420), d(6)).apply { topMargin = d(20) })
+        val root = FrameLayout(this)
+        root.addView(card, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = d(110) })
+        setContentView(root)
+        if (AiSession.prefs().getString("gemini_key", "").isNullOrBlank()) { setResult(RESULT_CANCELED); finish(); return }
+        rec.start()
+    }
+
+    private fun recorded(wav: ByteArray?) {
+        if (done) return
+        if (wav == null) { setResult(RESULT_CANCELED); finish(); return }
+        label.text = AiSession.L("Распознаю…", "Розпізнаю…")
+        val p = AiSession.prefs(); val k = p.getString("gemini_key", "")?.trim().orEmpty()
+        thread {
+            val t = try { Gemini.transcribe(p, k, wav) } catch (e: Exception) { "" }
+            ui.post {
+                if (done) return@post
+                done = true
+                if (t.isBlank()) setResult(RESULT_CANCELED)
+                else setResult(RESULT_OK, Intent().putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(t)).putExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES, floatArrayOf(1f)))
+                finish()
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.keyCode == KeyEvent.KEYCODE_BACK) { if (e.action == KeyEvent.ACTION_UP) { done = true; rec.stop(); setResult(RESULT_CANCELED); finish() }; return true }
+        if (e.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || e.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) { if (e.action == KeyEvent.ACTION_UP) rec.stop(); return true }
+        return super.dispatchKeyEvent(e)
+    }
+    override fun onStop() { super.onStop(); if (!done) { done = true; rec.stop(); setResult(RESULT_CANCELED); finish() } }
+    override fun finish() { super.finish(); overridePendingTransition(0, 0) }
+}

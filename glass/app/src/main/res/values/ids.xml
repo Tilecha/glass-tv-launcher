@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="glass_anim" type="id" />
+    <item name="glass_anim_obj" type="id" />
+</resources>
