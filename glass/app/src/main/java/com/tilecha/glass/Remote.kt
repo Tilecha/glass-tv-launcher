@@ -29,6 +29,11 @@ import kotlin.concurrent.thread
 object Remote {
     const val PAGE = "https://tilecha.github.io/glass-tv-launcher/remote/"
     private const val RELAY = "https://ntfy.sh/"
+    /** Main channel: public MQTT brokers, both at once (no daily quota); ntfy stays for pages of older versions. */
+    private val BROKERS = listOf("broker.emqx.io" to 8883, "broker.hivemq.com" to 8883)
+    @Volatile private var links: List<Mqtt> = emptyList()
+    /** Voice from the phone comes in pieces (a broker message should stay small): voice id -> pieces. */
+    private val parts = HashMap<String, Array<ByteArray?>>()
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var running = false
     @Volatile private var gen = 0
@@ -109,6 +114,9 @@ object Remote {
         running = true
         val my = ++gen
         val app = ctx.applicationContext
+        val (t0, k0) = creds(app)
+        links.forEach { it.stop() }
+        links = BROKERS.map { (h, port) -> Mqtt(h, port, "glass/$t0") { s -> if (my == gen) incoming(app, t0, k0, s, null, "mqtt") }.start() }
         thread(name = "glass-remote") {
             while (enabled(app) && my == gen) {
                 val (topic, key) = creds(app)
@@ -120,13 +128,7 @@ object Remote {
                             val line = r.readLine() ?: break
                             val ev = try { JSONObject(line) } catch (e: Exception) { continue }
                             if (ev.optString("event") != "message") continue
-                            val m = open(key, ev.optString("message")) ?: continue
-                            if (m.optString("from") != "app") continue
-                            val id = m.optString("id"); val ts = m.optLong("ts")
-                            if (id.isEmpty() || Math.abs(System.currentTimeMillis() - ts) > 120_000 || !synchronized(seen) { seen.add(id) }) continue
-                            synchronized(seen) { while (seen.size > 200) seen.remove(seen.first()) }
-                            ev.optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotEmpty() }?.let { m.put("_att", it) }
-                            thread { handle(app, topic, key, m) }
+                            incoming(app, topic, key, ev.optString("message"), ev.optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotEmpty() }, "ntfy")
                         }
                     }
                 } catch (e: Exception) { android.util.Log.i("Glass", "remote: ${e.message}") }
@@ -135,10 +137,49 @@ object Remote {
             if (my == gen) running = false
         }
     }
-    fun stop() { gen++; running = false }
+    /** One sealed message from either channel: checked (key, age, seen before) and handled on its own thread. */
+    private fun incoming(app: Context, topic: String, key: ByteArray, sealed: String, att: String?, via: String) {
+        val m = open(key, sealed) ?: return
+        if (m.optString("from") != "app") return
+        val id = m.optString("id"); val ts = m.optLong("ts")
+        if (id.isEmpty() || Math.abs(System.currentTimeMillis() - ts) > 120_000 || !synchronized(seen) { seen.add(id) }) return
+        synchronized(seen) { while (seen.size > 400) seen.remove(seen.first()) }
+        if (att != null) m.put("_att", att)
+        m.put("_via", via)
+        if (m.optString("cmd") == "voice_part") { part(m); return }
+        thread { handle(app, topic, key, m) }
+    }
+    private fun part(m: JSONObject) {
+        val vid = m.optString("vid"); val n = m.optInt("n"); val i = m.optInt("i")
+        if (vid.isEmpty() || n !in 1..200 || i !in 0 until n) return
+        val d = try { Base64.decode(m.optString("d"), Base64.DEFAULT) } catch (e: Exception) { return }
+        synchronized(parts) {
+            if (parts.size > 8) parts.clear()
+            parts.getOrPut(vid) { arrayOfNulls(n) }.let { if (it.size == n) it[i] = d }
+            (parts as Object).notifyAll()
+        }
+    }
+    /** The pieces of a voice message, waiting a little for late ones. */
+    private fun voiceFrom(vid: String): ByteArray? {
+        val until = System.currentTimeMillis() + 10_000
+        synchronized(parts) {
+            while (true) {
+                val a = parts[vid]
+                if (a != null && a.all { it != null }) { parts.remove(vid); return a.fold(ByteArray(0)) { acc, b -> acc + b!! } }
+                val left = until - System.currentTimeMillis(); if (left <= 0) { parts.remove(vid); return null }
+                (parts as Object).wait(left)
+            }
+        }
+    }
+
+    fun stop() { gen++; running = false; links.forEach { it.stop() }; links = emptyList() }
     fun restart(ctx: Context) { stop(); start(ctx) }
 
-    private fun reply(topic: String, key: ByteArray, re: String, data: JSONObject) {
+    private fun reply(topic: String, key: ByteArray, re: String, data: JSONObject, via: String = "ntfy") {
+        if (via == "mqtt") {
+            val sealed = seal(key, data.put("from", "tv").put("re", re).put("ts", System.currentTimeMillis()))
+            if (links.count { it.publish(sealed) } > 0) return
+        }
         try {
             val c = URL("$RELAY$topic").openConnection() as HttpURLConnection
             c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10000; c.readTimeout = 10000
@@ -175,11 +216,12 @@ object Remote {
         val out: JSONObject = try {
             when (m.optString("cmd")) {
                 "ping" -> JSONObject().put("name", tvName(ctx)).put("app", GlassAccess.inst?.foreground() ?: "").put("ver", Updater.current(ctx))
-                    .put("screen_off", Power.softOff).put("cast", true).put("power", true).put("voice", true)
+                    .put("screen_off", Power.softOff).put("cast", true).put("power", true).put("voice", true).put("mqtt", true)
                 "power" -> JSONObject().put("result", when (m.optString("state")) { "off" -> Power.off(ctx); "on" -> Power.on(ctx); "standby" -> Power.standby(ctx); else -> if (Power.softOff) "off" else "on" }).put("screen_off", Power.softOff)
                 "voice" -> {
                     // the phone recorded 16 kHz WAV and sent it encrypted as a file; transcribe here (the keys live on the TV)
-                    val wav = m.optString("_att").takeIf { it.isNotEmpty() }?.let { attachment(key, it) } ?: return reply(topic, key, id, JSONObject().put("error", "no audio"))
+                    val wav = (m.optString("vid").takeIf { it.isNotEmpty() }?.let { voiceFrom(it) } ?: m.optString("_att").takeIf { it.isNotEmpty() }?.let { attachment(key, it) })
+                        ?: return reply(topic, key, id, JSONObject().put("error", "no audio"), m.optString("_via"))
                     val p = AiSession.prefs(); val k = p.getString("gemini_key", "")?.trim().orEmpty()
                     // no name hints here: with them a noise or a beep came out as "SmartTube" and was obeyed; the phone mic is clear enough without
                     val heard = if (!speechIn(wav)) "" else try { Gemini.transcribe(p, k, wav, "") } catch (e: Exception) { "" }.trim()
@@ -222,6 +264,6 @@ object Remote {
             }
         } catch (e: Exception) { JSONObject().put("error", e.message ?: "error") }
         out.remove("screen")   // the screen dump is for the assistant, not for the phone
-        reply(topic, key, id, out)
+        reply(topic, key, id, out, m.optString("_via"))
     }
 }

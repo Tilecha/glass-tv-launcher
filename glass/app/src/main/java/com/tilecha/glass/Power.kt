@@ -59,7 +59,7 @@ object Power {
     }
 
     private fun backlight(ctx: Context, on: Boolean): Boolean {
-        if (!java.io.File(BL).exists()) return false
+        // the app itself may not even look into /sys/class/backlight (SELinux): the shell checks it
         if (Shell.run(ctx, "id")?.contains("uid=0") != true && !Shell.root(ctx)) return false
         val v = if (on) "\$(cat $BL/max_brightness)" else "0"
         return Shell.run(ctx, "echo $v > $BL/brightness; cat $BL/brightness")?.trim()?.let { if (on) it != "0" else it == "0" } == true
