@@ -621,7 +621,7 @@ class MainActivity : Activity() {
         )
         dlg.menu(L("Часы", "Годинник"), items, focus, keepOpen = true) { w ->
             when (w) {
-                0 -> { prefs.edit().putInt("clock", 1 - prefs.getInt("clock", 0)).apply(); openClockMenu(0) }
+                0 -> dlg.menu(L("Формат времени", "Формат часу"), listOf(L("24 часа", "24 години"), L("12 часов", "12 годин")).mapIndexed { i, t -> (if (i == prefs.getInt("clock", 0)) "✓  " else "     ") + t }, prefs.getInt("clock", 0)) { k -> prefs.edit().putInt("clock", k).apply(); ui.postDelayed({ openClockMenu(0) }, 250) }
                 1 -> dlg.menu(L("Часовой пояс", "Часовий пояс"), listOf(L("По городу погоды", "За містом погоди")) + zones) { z ->
                     if (z == 0) {
                         prefs.edit().putBoolean("tz_auto", true).apply()
@@ -670,6 +670,56 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun keyboardName(): String {
+        val cur = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: return "?"
+        return try { (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).inputMethodList.first { it.id == cur }.loadLabel(packageManager).toString() } catch (e: Exception) { cur.substringBefore('/') }
+    }
+    /** Keyboard choice: Glass or any installed one. Over the TV's own debugging link it switches at once, otherwise via the system screens. */
+    private fun openKeyboards() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        val all = imm.inputMethodList
+        val cur = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
+        val ci = all.indexOfFirst { it.id == cur }.coerceAtLeast(0)
+        choose(L("Клавиатура", "Клавіатура"), all.map { it.loadLabel(packageManager).toString() + if (it.packageName == packageName) L("  (стеклянная)", "  (скляна)") else "" }, ci, 23) { k ->
+            val id = all[k].id
+            thread {
+                val ok = Shell.run(this, "ime enable $id; ime set $id")?.contains("selected") == true
+                if (!ok) ui.post {
+                    toast(L("Включи «Glass» в списке клавиатур, потом выбери её", "Увімкни «Glass» у списку клавіатур, потім обери її"))
+                    try { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) } catch (e: Exception) { }
+                    ui.postDelayed({ imm.showInputMethodPicker() }, 400)
+                }
+            }
+        }
+    }
+
+    /** Phone control: on/off, the pairing QR, the TV's name, a new key (cuts off all paired phones). */
+    private fun openRemoteMenu(focus: Int = 0) {
+        val on = Remote.enabled(this)
+        val items = listOf(
+            (if (on) "✓  " else "     ") + L("Включено", "Увімкнено"),
+            L("Показать QR-код для телефона", "Показати QR-код для телефона"),
+            L("Имя телевизора: ", "Назва телевізора: ") + Remote.tvName(this),
+            L("Новый ключ (отключить все телефоны)", "Новий ключ (відключити всі телефони)"))
+        dlg.menu(L("Управление с телефона", "Керування з телефона"), items, focus) { k ->
+            when (k) {
+                0 -> { prefs.edit().putBoolean("rc_on", !on).apply(); if (!on) Remote.start(this) else Remote.stop(); ui.postDelayed({ openRemoteMenu(0) }, 250) }
+                1 -> { if (!on) { prefs.edit().putBoolean("rc_on", true).apply(); Remote.start(this) }; startActivity(Intent(this, RemotePairActivity::class.java)) }
+                2 -> dlg.input(L("Имя телевизора", "Назва телевізора"), L("Гостиная", "Вітальня"), Remote.tvName(this), "OK", L("Отмена", "Скасувати")) { s ->
+                    if (s.isNotBlank()) prefs.edit().putString("rc_name", s.trim().take(30)).apply(); ui.postDelayed({ openRemoteMenu(2) }, 250) }
+                3 -> { Remote.newKey(this); toast(L("Новый ключ: подключи телефоны заново", "Новий ключ: підключи телефони заново")); ui.postDelayed({ openRemoteMenu(1) }, 250) }
+            }
+        }
+    }
+
+    /** A choice from a list (current one ticked); Back returns to the settings. */
+    private fun choose(title: String, items: List<String>, cur: Int, back: Int, apply: (Int) -> Unit) {
+        dlg.menu(title, items.mapIndexed { i, s -> (if (i == cur) "✓  " else "     ") + s }, cur.coerceIn(0, items.size - 1)) { k ->
+            if (k != cur) apply(k)
+            ui.postDelayed({ if (!isFinishing) openSettings(back) }, 250)
+        }
+    }
+
     private fun openSettings(focus: Int = 0) {
         val opts = listOf(
             L("Язык: Русский", "Мова: Українська") + L("  (лаунчер и система)", "  (лаунчер і система)"),
@@ -693,34 +743,42 @@ class MainActivity : Activity() {
             L("Перейти на старый (заводской) лаунчер", "Перейти на старий (заводський) лаунчер"),
             L("Диспетчер задач: нагрузка и процессы", "Диспетчер завдань: навантаження і процеси"),
             L("Язык речи: ", "Мова мовлення: ") + speechLangName(prefs.getString("speech_lang", "auto") ?: "auto"),
-            L("Голос озвучки ответов…", "Голос озвучення відповідей…")
+            L("Голос озвучки ответов…", "Голос озвучення відповідей…"),
+            L("Обновления: версия ", "Оновлення: версія ") + "1.${Updater.current(this)}" + L(" · проверить", " · перевірити"),
+            L("Клавиатура: ", "Клавіатура: ") + keyboardName(),
+            L("Автообновление: ", "Автооновлення: ") + (if (prefs.getBoolean("upd_auto", true)) L("вкл (проверка раз в день)", "увімк (перевірка раз на день)") else L("выкл", "вимк")),
+            L("Управление с телефона (Telegram): ", "Керування з телефона (Telegram): ") + (if (Remote.enabled(this)) L("вкл", "увімк") else L("выкл", "вимк"))
         )
         dlg.menu(L("Настройки лаунчера", "Налаштування лаунчера"), opts, focus) { w ->
             when (w) {
                 10, 11 -> backToSettings = w
             }
             when (w) {
-                0 -> setLanguage(when (lang) { "ru" -> "uk"; "uk" -> "en"; else -> "ru" })
+                0 -> { val codes = listOf("ru", "uk", "en"); dlg.menu(L("Язык", "Мова"), listOf("Русский", "Українська", "English").mapIndexed { i, t -> (if (codes[i] == lang) "вњ“  " else "     ") + t }, codes.indexOf(lang).coerceAtLeast(0)) { k -> if (codes[k] != lang) setLanguage(codes[k]) } }
                 1 -> askKey()
                 2 -> openCityMenu()
                 3 -> openWallpapers()
                 4 -> openClockMenu()
-                5 -> { prefs.edit().putInt("saver", (prefs.getInt("saver", 0) + 1) % 3).apply(); resetIdle(); openSettings(w) }
-                6 -> { prefs.edit().putInt("drift", 1 - prefs.getInt("drift", 0)).apply(); openSettings(w) }
-                7 -> { prefs.edit().putInt("glass", (prefs.getInt("glass", 0) + 1) % 3).apply(); applyGlassPref(); invalidateTiles(); openSettings(w) }
-                8 -> { prefs.edit().putInt("anim", 1 - prefs.getInt("anim", 0)).apply(); openSettings(w) }
+                5 -> choose(L("Заставка", "Заставка"), listOf(L("через 5 мин", "через 5 хв"), L("через 15 мин", "через 15 хв"), L("выключена", "вимкнена")), prefs.getInt("saver", 0), w) { k -> prefs.edit().putInt("saver", k).apply(); resetIdle() }
+                6 -> choose(L("Часы на заставке", "Годинник на заставці"), listOf(L("летают, как DVD", "літають, як DVD"), L("по центру", "по центру")), prefs.getInt("drift", 0), w) { k -> prefs.edit().putInt("drift", k).apply() }
+                7 -> choose(L("Стекло", "Скло"), listOf(L("оптическое (видеочип)", "оптичне (відеочип)"), L("упрощённое", "спрощене"), L("без размытия", "без розмиття")), prefs.getInt("glass", 0).coerceIn(0, 2), w) { k -> prefs.edit().putInt("glass", k).apply(); applyGlassPref(); invalidateTiles() }
+                8 -> choose(L("Анимация запуска", "Анімація запуску"), listOf(L("вкл", "увімк"), L("выкл", "вимк")), prefs.getInt("anim", 0), w) { k -> prefs.edit().putInt("anim", k).apply() }
                 9 -> openAllApps()
                 10 -> openNetwork()
                 11 -> startComp("com.cvte.settings", "com.cvte.settings.Settings")
-                12 -> { prefs.edit().putInt("ai_voice", (prefs.getInt("ai_voice", 1) + 1) % 3).apply(); openSettings(w) }
-                13 -> { prefs.edit().putInt("mic_global", if (micEverywhere()) 0 else 1).apply(); applyMicSetup(); openSettings(w) }
-                15 -> setSystemTheme(prefs.getInt("sys_night", 0) == 0) { openSettings(w) }
+                12 -> choose(L("ИИ: озвучка ответов", "ШІ: озвучення відповідей"), listOf(L("выкл", "вимк"), L("голос телевизора (сразу)", "голос телевізора (одразу)"), L("голос Gemini (медленнее)", "голос Gemini (повільніше)")), prefs.getInt("ai_voice", 1).coerceIn(0, 2), w) { k -> prefs.edit().putInt("ai_voice", k).apply() }
+                13 -> choose(L("Микрофон пульта в приложениях", "Мікрофон пульта в застосунках"), listOf(L("ввод в поиск или ИИ", "введення в пошук або ШІ"), L("выкл", "вимк")), if (micEverywhere()) 0 else 1, w) { k -> prefs.edit().putInt("mic_global", 1 - k).apply(); applyMicSetup() }
+                15 -> dlg.menu(L("Тема приложений", "Тема застосунків"), listOf(L("светлая", "світла"), L("тёмная", "темна")).mapIndexed { i, t -> (if (i == prefs.getInt("sys_night", 0)) "вњ“  " else "     ") + t }, prefs.getInt("sys_night", 0)) { k -> if (k != prefs.getInt("sys_night", 0)) setSystemTheme(k == 1) { openSettings(w) } else ui.postDelayed({ openSettings(w) }, 250) }
                 17 -> { dlg.close(); startActivity(Intent(this, SetupActivity::class.java)) }
                 18 -> dlg.menu(L("Перейти на старый лаунчер?", "Перейти на старий лаунчер?"), listOf(L("Да: Glass выключится полностью", "Так: Glass вимкнеться повністю"), L("Нет", "Ні"))) { c ->
                     if (c == 0) { toast(L("Вернуться: открой Glass в списке приложений старого лаунчера", "Повернутися: відкрий Glass у списку застосунків старого лаунчера")); LauncherMode.toStock(this) { toast(L("Старый лаунчер не найден", "Старий лаунчер не знайдено")) } } }
                 19 -> { dlg.close(); startActivity(Intent(this, TaskActivity::class.java)) }
                 20 -> { val codes = listOf("auto", "ru", "uk", "en"); dlg.menu(L("Язык речи", "Мова мовлення"), codes.map { speechLangName(it) }, codes.indexOf(prefs.getString("speech_lang", "auto"))) { k -> prefs.edit().putString("speech_lang", codes[k]).apply(); ui.postDelayed({ openSettings(20) }, 250) } }
                 21 -> openVoices()
+                22 -> checkUpdatesNow()
+                23 -> openKeyboards()
+                25 -> openRemoteMenu()
+                24 -> choose(L("Автообновление", "Автооновлення"), listOf(L("вкл: раз в день проверять и предлагать новую версию", "увімк: раз на день перевіряти і пропонувати нову версію"), L("выкл: только вручную («Обновления»)", "вимк: лише вручну («Оновлення»)")), if (prefs.getBoolean("upd_auto", true)) 0 else 1, w) { k -> prefs.edit().putBoolean("upd_auto", k == 0).apply() }
                 16 -> dlg.input(L("Ключ Groq (console.groq.com → API Keys)", "Ключ Groq (console.groq.com → API Keys)"), "gsk_…", prefs.getString("groq_key", "") ?: "", "OK", L("Отмена", "Скасувати"), uri = true) {
                     prefs.edit().putString("groq_key", it.trim()).apply(); ui.post { openSettings(16) }
                 }
@@ -956,6 +1014,34 @@ class MainActivity : Activity() {
     private fun showSaver() { saver.bounce = prefs.getInt("drift", 0) == 0; saver.visibility = View.VISIBLE; saver.start() }
     private fun hideSaver() { saver.stop(); saver.visibility = View.GONE }
 
+    // ---------- updates ----------
+    /** A newer release: ask once; «Обновить» downloads it and opens the install window. */
+    private fun offerUpdate(r: Updater.Rel) {
+        if (isFinishing) return
+        dlg.menu(L("Новая версия Glass: ", "Нова версія Glass: ") + r.name, listOf(L("Обновить сейчас", "Оновити зараз"), L("Позже (есть в настройках: «Обновления»)", "Пізніше (є в налаштуваннях: «Оновлення»)"))) { k -> if (k == 0) runUpdate(r) }
+    }
+    private fun runUpdate(r: Updater.Rel) {
+        toast(L("Скачиваю обновление…", "Завантажую оновлення…"))
+        var shown = 0
+        thread {
+            val err = Updater.install(applicationContext, r) { pc -> if (pc >= shown + 25) { shown = pc; ui.post { toast(L("Скачано ", "Завантажено ") + "$pc%") } } }
+            ui.post { if (err != null) toast(L("Обновление не установлено: ", "Оновлення не встановлено: ") + err.take(80)) }
+        }
+    }
+    private fun checkUpdatesNow() {
+        toast(L("Проверяю обновления…", "Перевіряю оновлення…"))
+        thread {
+            val r = Updater.latest(); val cur = Updater.current(this)
+            ui.post {
+                when {
+                    r == null -> toast(L("Не удалось проверить: нет связи с GitHub", "Не вдалося перевірити: немає зв'язку з GitHub"))
+                    r.code <= cur -> toast(L("Установлена последняя версия", "Встановлено останню версію") + " (1.$cur)")
+                    else -> offerUpdate(r)
+                }
+            }
+        }
+    }
+
     private fun toast(t: String) {
         toastTv.text = t
         toastTv.animate().cancel()
@@ -1029,6 +1115,8 @@ class MainActivity : Activity() {
         if (cityKey != null && cityKey != ck) refreshWeather()
         cityKey = ck
         if (prefs.getInt("mic_global", 1) == 1 && !micEverywhere()) applyMicSetup()
+        thread { Updater.checkDaily(applicationContext)?.let { r -> ui.postDelayed({ offerUpdate(r) }, 1500) } }
+        Remote.start(this)
         thread { KeepOff.enforce(this) }
         // came back from a system screen opened from the launcher settings: back to those settings
         if (backToSettings >= 0) { val w = backToSettings; backToSettings = -1; ui.postDelayed({ openSettings(w) }, 150) }

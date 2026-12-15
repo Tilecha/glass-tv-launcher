@@ -11,8 +11,8 @@ android {
         applicationId = "com.tilecha.glass"
         minSdk = 24
         targetSdk = 30
-        versionCode = 68
-        versionName = "1.0"
+        versionCode = 69
+        versionName = "1.69"
     }
     // release key: app/keystore.properties (storeFile, storePassword, keyAlias, keyPassword), kept out of git;
     // without it the release build is signed with the debug key
@@ -47,4 +47,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.3.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.3.1")
     implementation("dev.mobile:dadb:1.2.9")
+    implementation("com.google.zxing:core:3.5.3")
 }

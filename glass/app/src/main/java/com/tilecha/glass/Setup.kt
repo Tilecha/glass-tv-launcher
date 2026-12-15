@@ -15,6 +15,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -242,68 +243,111 @@ object Installer {
         nf.delete(); java.io.File(dir, "mpool.img").delete()
     }
     // ---------- the run ----------
-    fun run(ctx: Context, profile: Int, log: (String) -> Unit) {
+    /** The stick's GlassSetup folder as the app sees it (needs the storage permission), for the mode without debugging. */
+    private fun usbDirApp(): File? = (File("/storage").listFiles() ?: emptyArray()).map { File(it, "GlassSetup") }.firstOrNull { it.isDirectory && it.canRead() }
+    /** An APK file or a folder of split APKs on the stick, as files (base APK first). */
+    private fun apkFiles(f: File): List<File> = if (f.isDirectory) (f.listFiles { x -> x.name.endsWith(".apk", true) } ?: emptyArray()).sortedBy { if (it.name.startsWith("base")) "" else it.name } else listOf(f)
+
+    /**
+     * [ask] opens a system screen and waits until the user comes back (install permission, home app, accessibility).
+     * With the TV's own debugging link (already on, some TVs ship so) it also turns junk off and tunes the system;
+     * without it the installer still does the main job through Android's normal windows and never asks to turn debugging on.
+     */
+    /** Optional parts besides the apps: key, Russian name, Ukrainian name. */
+    val FEATURES = listOf(
+        Triple("f:junk", "Отключить лишние системные программы", "Вимкнути зайві системні програми"),
+        Triple("f:sys", "Настройки системы: DNS без рекламы, время, анимации", "Налаштування системи: DNS без реклами, час, анімації"),
+        Triple("f:boot", "Загрузочный экран Glass (CVTE)", "Завантажувальний екран Glass (CVTE)"),
+        Triple("f:keys", "Ключи ИИ с флешки (keys.txt)", "Ключі ШІ з флешки (keys.txt)"),
+        Triple("f:mine", "Мои APK с флешки", "Мої APK з флешки"))
+    /** What the user ticked (pref setup_sel); everything by default. */
+    fun selection(ctx: Context): Set<String> = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE).getStringSet("setup_sel", null)
+        ?: (APPS.map { it.pkg } + FEATURES.map { it.first }).toSet()
+
+    fun run(ctx: Context, profile: Int, log: (String) -> Unit, ask: (Intent) -> Unit) {
+        val sel = selection(ctx)
         val p = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
         fun L(ru: String, uk: String) = when (p.getString("lang", "ru")) { "uk" -> uk; "en" -> En.t(ru); else -> ru }
-        log(L("Подключаюсь к системе телевизора…", "Підключаюся до системи телевізора…"))
-        if (Shell.run(ctx, "echo ok")?.contains("ok") != true) {
-            log(L("✗ Нет доступа. Включи в настройках ТВ «Отладка по сети» (ADB) и разреши подключение, потом запусти снова.",
-                "✗ Немає доступу. Увімкни в налаштуваннях ТВ «Налагодження по мережі» (ADB) і дозволь підключення, потім запусти знову."))
-            return
-        }
+        val adb = Shell.available(ctx)
         val me = ctx.packageName
+        log(if (adb) L("Полный режим: системные настройки доступны.", "Повний режим: системні налаштування доступні.")
+            else L("Обычный режим: программы ставятся через системное окно Android, нажимай «Установить».", "Звичайний режим: програми ставляться через системне вікно Android, натискай «Встановити»."))
+
         // 1. the launcher's own rights and role
         log(L("1/5 Права лаунчера и главный экран", "1/5 Права лаунчера і головний екран"))
-        for (perm in listOf("android.permission.RECORD_AUDIO", "android.permission.CHANGE_CONFIGURATION", "android.permission.WRITE_SECURE_SETTINGS"))
-            sh(ctx, "pm grant $me $perm")
-        sh(ctx, "appops set $me SYSTEM_ALERT_WINDOW allow; settings put global hidden_api_policy 1")
-        sh(ctx, "cmd package set-home-activity $me/.MainActivity")
+        if (adb) {
+            for (perm in listOf("android.permission.RECORD_AUDIO", "android.permission.CHANGE_CONFIGURATION", "android.permission.WRITE_SECURE_SETTINGS"))
+                sh(ctx, "pm grant $me $perm")
+            sh(ctx, "appops set $me SYSTEM_ALERT_WINDOW allow; settings put global hidden_api_policy 1")
+            sh(ctx, "cmd package set-home-activity $me/.MainActivity")
+            val acc = "$me/$me.GlassAccess"
+            val cur = sh(ctx, "settings get secure enabled_accessibility_services").trim()
+            if (acc !in cur) sh(ctx, "settings put secure enabled_accessibility_services " + (if (cur.isEmpty() || cur == "null") acc else "$cur:$acc") + "; settings put secure accessibility_enabled 1")
+        }
         p.edit().putString("launcher_mode", "glass").apply()
-        LauncherMode.stopStock(ctx)   // stays installed and enabled (safety net), just not running
-        val acc = "$me/$me.GlassAccess"
-        val cur = sh(ctx, "settings get secure enabled_accessibility_services").trim()
-        if (acc !in cur) sh(ctx, "settings put secure enabled_accessibility_services " + (if (cur.isEmpty() || cur == "null") acc else "$cur:$acc") + "; settings put secure accessibility_enabled 1")
+        if (adb) LauncherMode.stopStock(ctx)   // stays installed and enabled (safety net), just not running
 
-        // 2. junk off (remembered, so it can be undone)
+        // 2. junk off (remembered, so it can be undone): only with the debugging link
         log(L("2/5 Отключаю лишнее", "2/5 Вимикаю зайве"))
-        val off = (JUNK + if (profile < 2) GOOGLE else emptyList()).filterNot { protectedPkg(it) }
-        val done = LinkedHashSet(p.getStringSet("setup_off", emptySet()) ?: emptySet())
-        val enabled = sh(ctx, "pm list packages -e").lines().map { it.removePrefix("package:").trim() }.toSet()
-        var n = 0
-        for (pkg in off) if (pkg in enabled && sh(ctx, "pm disable-user --user 0 $pkg").contains("disabled")) { done.add(pkg); n++ }
-        for (c in COMPONENTS) if (sh(ctx, "pm disable --user 0 $c 2>&1").contains("disabled")) done.add(c)
-        if (profile == 2) for (pkg in GOOGLE) if (pkg in done) { sh(ctx, "pm enable $pkg"); done.remove(pkg) }   // strong TV: Google Play back
-        p.edit().putStringSet("setup_off", done).apply()
-        KeepOff.add(ctx, done.filter { "/" !in it })
-        log(L("   отключено пакетов: $n", "   вимкнено пакетів: $n"))
+        if (adb && "f:junk" in sel) {
+            val off = (JUNK + if (profile < 2) GOOGLE else emptyList()).filterNot { protectedPkg(it) }
+            val done = LinkedHashSet(p.getStringSet("setup_off", emptySet()) ?: emptySet())
+            val enabled = sh(ctx, "pm list packages -e").lines().map { it.removePrefix("package:").trim() }.toSet()
+            var n = 0
+            for (pkg in off) if (pkg in enabled && sh(ctx, "pm disable-user --user 0 $pkg").contains("disabled")) { done.add(pkg); n++ }
+            for (c in COMPONENTS) if (sh(ctx, "pm disable --user 0 $c 2>&1").contains("disabled")) done.add(c)
+            if (profile == 2) for (pkg in GOOGLE) if (pkg in done) { sh(ctx, "pm enable $pkg"); done.remove(pkg) }   // strong TV: Google Play back
+            p.edit().putStringSet("setup_off", done).apply()
+            KeepOff.add(ctx, done.filter { "/" !in it })
+            log(L("   отключено пакетов: $n", "   вимкнено пакетів: $n"))
+        } else if (!adb) log(L("   пропущено: Android не даёт приложениям отключать системные программы", "   пропущено: Android не дає застосункам вимикати системні програми"))
 
         // 3. system settings
         log(L("3/5 Настройки системы", "3/5 Налаштування системи"))
-        val anim = listOf("0", "0.5", "1")[profile]
-        sh(ctx, "settings put global window_animation_scale $anim; settings put global transition_animation_scale $anim; settings put global animator_duration_scale $anim")
-        sh(ctx, "settings put secure location_mode 0; settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0")
-        sh(ctx, "settings put global ntp_server pool.ntp.org; settings put global private_dns_mode hostname; settings put global private_dns_specifier dns.adguard-dns.com")
-        if (sh(ctx, "getprop persist.sys.timezone").trim().let { it.isEmpty() || it.startsWith("GMT") || it.startsWith("Etc") || it == "UTC" })
-            sh(ctx, "service call alarm 3 s16 Europe/Kiev")
+        if (adb && "f:sys" in sel) {
+            val anim = listOf("0", "0.5", "1")[profile]
+            sh(ctx, "settings put global window_animation_scale $anim; settings put global transition_animation_scale $anim; settings put global animator_duration_scale $anim")
+            sh(ctx, "settings put secure location_mode 0; settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0")
+            sh(ctx, "settings put global ntp_server pool.ntp.org; settings put global private_dns_mode hostname; settings put global private_dns_specifier dns.adguard-dns.com")
+            if (sh(ctx, "getprop persist.sys.timezone").trim().let { it.isEmpty() || it.startsWith("GMT") || it.startsWith("Etc") || it == "UTC" })
+                sh(ctx, "service call alarm 3 s16 Europe/Kiev")
+        }
         // launcher effects to match the TV
         p.edit().putInt("glass", listOf(2, 1, 0)[profile]).putInt("anim", if (profile == 0) 1 else 0).apply()
 
         // 4. apps
         log(L("4/5 Программы", "4/5 Програми"))
-        val usb = usbDir(ctx)
-        log(if (usb != null) L("   флешка: $usb", "   флешка: $usb") else L("   флешки с папкой GlassSetup нет, качаю из интернета", "   флешки з папкою GlassSetup немає, завантажую з інтернету"))
-        val usbFiles = if (usb != null) sh(ctx, "ls -1 '$usb/apk' 2>/dev/null").lines().map { it.trim() }.filter { it.isNotEmpty() } else emptyList()
+        if (!adb && !Pkg.canInstall(ctx)) {
+            log(L("   Разреши Glass устанавливать программы (переключатель на следующем экране), потом нажми «Назад».", "   Дозволь Glass встановлювати програми (перемикач на наступному екрані), потім натисни «Назад»."))
+            ask(Pkg.allowIntent(ctx))
+        }
+        val canApps = adb || Pkg.canInstall(ctx)
+        if (!canApps) log(L("   ✗ установка программ не разрешена, пропускаю", "   ✗ встановлення програм не дозволено, пропускаю"))
+        val usbShell = if (adb) usbDir(ctx) else null
+        val usbApp = if (adb) null else usbDirApp()
+        val usbName = usbShell ?: usbApp?.path
+        log(if (usbName != null) L("   флешка: $usbName", "   флешка: $usbName") else L("   флешки с папкой GlassSetup нет, качаю из интернета", "   флешки з папкою GlassSetup немає, завантажую з інтернету"))
+        val usbFiles = when {
+            usbShell != null -> sh(ctx, "ls -1 '$usbShell/apk' 2>/dev/null").lines().map { it.trim() }.filter { it.isNotEmpty() }
+            usbApp != null -> File(usbApp, "apk").list()?.toList() ?: emptyList()
+            else -> emptyList()
+        }
+        fun fromUsb(rel: String): String? =
+            if (usbShell != null) installFromUsb(ctx, "$usbShell/$rel").let { if (it.contains("Success")) null else it }
+            else Pkg.install(ctx, apkFiles(File(usbApp, rel)))
+        fun file(f: File): String? = if (adb) Shell.install(ctx, f) else Pkg.install(ctx, listOf(f))
         val dir = File(ctx.cacheDir, "setup").apply { mkdirs() }
         val skipped = mutableListOf<String>()
-        for (a in APPS) {
+        if (canApps) for (a in APPS) {
+            if (a.pkg !in sel) continue
             if (installed(ctx, a.pkg)) { log("   ✓ ${a.name}"); continue }
             val local = usbFiles.firstOrNull { it == a.pkg || it == "${a.pkg}.apk" }
             try {
                 val r: String? = when {
-                    local != null -> installFromUsb(ctx, "$usb/apk/$local").let { if (it.contains("Success")) null else it }
+                    local != null -> fromUsb("apk/$local")
                     a.src == "asset" -> {
                         val f = File(dir, "helper.apk"); ctx.assets.open("helper.apk").use { i -> f.outputStream().use { i.copyTo(it) } }
-                        Shell.install(ctx, f).also { f.delete() }
+                        file(f).also { f.delete() }
                     }
                     a.src == "usb" -> { skipped.add(a.name); log(L("   – ${a.name}: нет на флешке, поставлю через Aurora Store в конце", "   – ${a.name}: немає на флешці, поставлю через Aurora Store наприкінці")); continue }
                     else -> {
@@ -313,48 +357,73 @@ object Installer {
                         if (freeBytes(ctx) < RESERVE + (40L shl 20)) { skipped.add(a.name); log(L("   – ${a.name}: мало места", "   – ${a.name}: мало місця")); continue }
                         download(u, f) { pc -> log(L("     скачано $pc%", "     завантажено $pc%")) }
                         if (freeBytes(ctx) < RESERVE + f.length() * 2) { f.delete(); skipped.add(a.name); log(L("   – ${a.name}: мало места", "   – ${a.name}: мало місця")); continue }
-                        Shell.install(ctx, f).also { f.delete() }
+                        file(f).also { f.delete() }
                     }
                 }
                 if (r == null) log("   ✓ ${a.name}") else { skipped.add(a.name); log("   ✗ ${a.name}: ${r.take(120)}") }
             } catch (e: Exception) { skipped.add(a.name); log("   ✗ ${a.name}: ${e.message?.take(120)}") }
         }
         // the owner's own APKs from the stick, as they are
-        if (usb != null) {
-            val mine = sh(ctx, "ls -1 '$usb/мои APK' 2>/dev/null").lines().map { it.trim() }.filter { it.endsWith(".apk", true) }
-            for (f in mine) {
-                val r = installFromUsb(ctx, "$usb/мои APK/$f")
-                log(if (r.contains("Success")) "   ✓ $f" else "   ✗ $f: ${r.take(100)}")
-            }
+        val mine = when {
+            usbShell != null -> sh(ctx, "ls -1 '$usbShell/мои APK' 2>/dev/null").lines().map { it.trim() }.filter { it.endsWith(".apk", true) }
+            usbApp != null -> File(usbApp, "мои APK").list()?.filter { it.endsWith(".apk", true) } ?: emptyList()
+            else -> emptyList()
+        }
+        if (canApps && "f:mine" in sel) for (f in mine) {
+            val r = fromUsb("мои APK/$f")
+            log(if (r == null) "   ✓ $f" else "   ✗ $f: ${r.take(100)}")
         }
 
         // 5. defaults that need the apps
         log(L("5/5 Клавиатура, голос, ИИ", "5/5 Клавіатура, голос, ШІ"))
-        if (installed(ctx, "org.liskovsoft.androidtv.rukeyboard")) {
-            val ime = "org.liskovsoft.androidtv.rukeyboard/com.liskovsoft.leankeyboard.ime.LeanbackImeService"
-            sh(ctx, "ime enable $ime; ime set $ime")
+        if (adb) {
+            if (installed(ctx, "org.liskovsoft.androidtv.rukeyboard")) {
+                val ime = "org.liskovsoft.androidtv.rukeyboard/com.liskovsoft.leankeyboard.ime.LeanbackImeService"
+                sh(ctx, "ime enable $ime; ime set $ime")
+            }
+            if (installed(ctx, "com.github.olga_yakovleva.rhvoice.android")) sh(ctx, "settings put secure tts_default_synth com.github.olga_yakovleva.rhvoice.android")
+            sh(ctx, "settings put secure voice_recognition_service $me/$me.GlassRecognizer")
         }
-        if (installed(ctx, "com.github.olga_yakovleva.rhvoice.android")) sh(ctx, "settings put secure tts_default_synth com.github.olga_yakovleva.rhvoice.android")
-        sh(ctx, "settings put secure voice_recognition_service $me/$me.GlassRecognizer")
         // AI keys from the stick: GlassSetup/keys.txt, lines "gemini_key=..." and "groq_key=..."
-        if (usb != null) {
+        if (usbName != null && "f:keys" in sel) {
             var got = 0
-            for (line in sh(ctx, "cat '$usb/keys.txt' 2>/dev/null").lines()) {
+            val lines = if (usbShell != null) sh(ctx, "cat '$usbShell/keys.txt' 2>/dev/null").lines() else try { File(usbApp, "keys.txt").readLines() } catch (e: Exception) { emptyList() }
+            for (line in lines) {
                 val k = line.substringBefore('=').trim(); val v = line.substringAfter('=', "").trim()
                 if ((k == "gemini_key" || k == "groq_key") && v.length > 10) { p.edit().putString(k, v).apply(); got++ }
             }
             log(if (got > 0) L("   ключи ИИ с флешки: $got", "   ключі ШІ з флешки: $got") else L("   ключей ИИ на флешке нет (keys.txt)", "   ключів ШІ на флешці немає (keys.txt)"))
         }
-        if (usb != null) bootScreens(ctx, usb, log, ::L)
+        if (usbShell != null && "f:boot" in sel) bootScreens(ctx, usbShell, log, ::L)
         p.edit().putBoolean("setup_done", true).putInt("setup_profile", profile).apply()
         dir.listFiles()?.forEach { it.delete() }
 
+        if (!adb) {
+            // the two switches only the user can turn: Glass as the home screen, and its service for the remote's mic and the assistant
+            log(L("Сделай Glass главным экраном: выбери Glass в следующем окне.", "Зроби Glass головним екраном: обери Glass у наступному вікні."))
+            ask(homeIntent(ctx))
+            val acc = android.provider.Settings.Secure.getString(ctx.contentResolver, "enabled_accessibility_services") ?: ""
+            if ("$me/" !in acc) {
+                log(L("Включи «Glass» в «Спец. возможностях» (для микрофона пульта и ИИ), потом нажми «Назад».", "Увімкни «Glass» у «Спеціальних можливостях» (для мікрофона пульта і ШІ), потім натисни «Назад»."))
+                ask(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
         log("")
         log(L("Готово. Свободно: ${freeBytes(ctx) shr 20} МБ.", "Готово. Вільно: ${freeBytes(ctx) shr 20} МБ."))
         if (skipped.isNotEmpty()) log(L("Не поставлено: ${skipped.joinToString()}. Их можно поставить из Aurora Store.", "Не встановлено: ${skipped.joinToString()}. Їх можна встановити з Aurora Store."))
         val noKey = p.getString("gemini_key", "").isNullOrBlank()
-        log(L("Осталось вручную: войти в Proton VPN и Spotify; в RHVoice скачать голоса (Anna, Anatol)" + (if (noKey) "; ключ Gemini в настройках лаунчера." else "."),
-            "Залишилось вручну: увійти в Proton VPN і Spotify; у RHVoice завантажити голоси (Anna, Anatol)" + (if (noKey) "; ключ Gemini в налаштуваннях лаунчера." else ".")))
+        log(L("Осталось вручную: войти в VPN и музыкальный сервис; в RHVoice скачать голоса" + (if (noKey) "; ключ Gemini в настройках лаунчера." else "."),
+            "Залишилось вручну: увійти у VPN і музичний сервіс; у RHVoice завантажити голоси" + (if (noKey) "; ключ Gemini в налаштуваннях лаунчера." else ".")))
+    }
+
+    /** The system's "choose the home app" screen. */
+    private fun homeIntent(ctx: Context): Intent {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val rm = ctx.getSystemService(android.app.role.RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME) && !rm.isRoleHeld(android.app.role.RoleManager.ROLE_HOME))
+                return rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return Intent(android.provider.Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     /** Turns back on everything the installer turned off. */
@@ -392,13 +461,22 @@ class SetupActivity : Activity() {
         val ram = Installer.ramMb(this); val free = Installer.freeBytes(this) shr 20
         val info = GlassUi.text(this, S, 26, 0xCCFFFFFF.toInt()).apply {
             setLineSpacing(0f, 1.25f)
-            text = L("Память $ram МБ · свободно $free МБ. Ставит программы, отключает лишнее, настраивает систему, вписывает ключи ИИ с флешки. Всё отключённое можно вернуть.",
-                "Пам'ять $ram МБ · вільно $free МБ. Ставить програми, вимикає зайве, налаштовує систему, вписує ключі ШІ з флешки. Усе вимкнене можна повернути.")
+            text = L("Память $ram МБ · свободно $free МБ. Ставит программы (последние версии с официальных страниц), вписывает ключи ИИ с флешки и делает Glass главным экраном.",
+                "Пам'ять $ram МБ · вільно $free МБ. Ставить програми (останні версії з офіційних сторінок), вписує ключі ШІ з флешки і робить Glass головним екраном.")
         }
-        root.addView(info, FrameLayout.LayoutParams(d(820), -2).apply { leftMargin = d(96); topMargin = d(170) })
+        root.addView(info, FrameLayout.LayoutParams(d(820), -2).apply { leftMargin = d(96); topMargin = d(160) })
 
         val left = GlassUi.panel(this, S, 0xFF6B8CFF.toInt())
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false; setPadding(d(40), d(36), d(40), d(36)) }
+        col.addView(GlassUi.text(this, S, 22, 0xB3FFFFFF.toInt(), true).apply { text = L("ЯЗЫК", "МОВА"); letterSpacing = 0.08f })
+        val langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false }
+        val curLang = prefs.getString("lang", "ru") ?: "ru"
+        listOf("ru" to "Русский", "uk" to "Українська", "en" to "English").forEach { (code, name) ->
+            val bt = GlassUi.chip(this, S, (if (code == curLang) "✓ " else "") + name) { if (!running && code != curLang) { prefs.edit().putString("lang", code).apply(); recreate() } }
+            if (code == curLang) bt.tint = 0xFF7FD69A.toInt()
+            langRow.addView(bt, LinearLayout.LayoutParams(-2, d(64)).apply { marginEnd = d(18) })
+        }
+        col.addView(langRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = d(14); bottomMargin = d(20) })
         col.addView(GlassUi.text(this, S, 22, 0xB3FFFFFF.toInt(), true).apply { text = L("ПРОФИЛЬ ТЕЛЕВИЗОРА", "ПРОФІЛЬ ТЕЛЕВІЗОРА"); letterSpacing = 0.08f })
         val names = listOf(L("Слабый", "Слабкий"), L("Средний", "Середній"), L("Мощный", "Потужний"))
         val desc = listOf(
@@ -419,19 +497,25 @@ class SetupActivity : Activity() {
         }
         col.addView(row, LinearLayout.LayoutParams(-2, -2).apply { topMargin = d(22) })
         col.addView(descView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = d(22) })
-        col.addView(GlassUi.text(this, S, 22, 0xB3FFFFFF.toInt(), true).apply { text = L("ДЕЙСТВИЯ", "ДІЇ"); letterSpacing = 0.08f }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = d(40) })
+        // custom choice on top of the profile: every app and part can be ticked; running again later installs what is missing
+        val pickBtn = GlassUi.chip(this, S, "") { openPicker() }
+        selChip = pickBtn; updateSelChip()
+        col.addView(pickBtn, LinearLayout.LayoutParams(-2, d(64)).apply { topMargin = d(18) })
+        col.addView(GlassUi.text(this, S, 22, 0xB3FFFFFF.toInt(), true).apply { text = L("ДЕЙСТВИЯ", "ДІЇ"); letterSpacing = 0.08f }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = d(26) })
         val acts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
         val start = GlassUi.chip(this, S, L("Начать установку", "Почати встановлення"), R.drawable.ic_plus) { go() }
         acts.addView(start, LinearLayout.LayoutParams(-2, d(64)).apply { topMargin = d(22) })
-        acts.addView(GlassUi.chip(this, S, L("Вернуть отключённое", "Повернути вимкнене"), R.drawable.ic_shield) {
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false }
+        row2.addView(GlassUi.chip(this, S, L("Вернуть отключённое", "Повернути вимкнене"), R.drawable.ic_shield) {
             if (running) return@chip
             running = true; log(L("Включаю обратно…", "Вмикаю назад…"))
             thread { val n = Installer.undo(this); ui.post { running = false; log(L("Включено обратно: $n", "Увімкнено назад: $n")) } }
-        }, LinearLayout.LayoutParams(-2, d(64)).apply { topMargin = d(18) })
-        acts.addView(GlassUi.chip(this, S, L("Закрыть", "Закрити")) { if (!running) finish() }, LinearLayout.LayoutParams(-2, d(64)).apply { topMargin = d(18) })
+        }, LinearLayout.LayoutParams(-2, d(64)).apply { marginEnd = d(18) })
+        row2.addView(GlassUi.chip(this, S, L("Закрыть", "Закрити")) { if (!running) finish() }, LinearLayout.LayoutParams(-2, d(64)))
+        acts.addView(row2, LinearLayout.LayoutParams(-2, -2).apply { topMargin = d(16) })
         col.addView(acts)
         left.addView(col, FrameLayout.LayoutParams(-1, -2))
-        root.addView(left, FrameLayout.LayoutParams(d(820), d(580)).apply { leftMargin = d(96); topMargin = d(320) })
+        root.addView(left, FrameLayout.LayoutParams(d(820), d(770)).apply { leftMargin = d(96); topMargin = d(300) })
 
         val right = GlassUi.panel(this, S, 0xFF8FA3C0.toInt())
         val rc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(d(40), d(36), d(40), d(36)) }
@@ -447,6 +531,37 @@ class SetupActivity : Activity() {
         start.requestFocus()
     }
 
+    private var askedPerms = false
+    override fun onRequestPermissionsResult(req: Int, perms: Array<out String>, res: IntArray) { super.onRequestPermissionsResult(req, perms, res); if (req == 8) go() }
+
+    // ---- ticks: what to install and do ----
+    private var selChip: Tile? = null
+    private val dlg by lazy { GlassDialog(this, S).also { rootView().addView(it, FrameLayout.LayoutParams(-1, -1)) } }
+    private fun rootView(): FrameLayout = findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as FrameLayout
+    private fun selSet(): MutableSet<String> = HashSet(Installer.selection(this))
+    private fun updateSelChip() {
+        val s = selSet()
+        val apps = Installer.APPS.count { it.pkg in s }; val f = Installer.FEATURES.count { it.first in s }
+        selChip?.apply { title = L("Выбрать: ", "Обрати: ") + L("программ $apps из ${Installer.APPS.size}, функций $f из ${Installer.FEATURES.size}", "програм $apps з ${Installer.APPS.size}, функцій $f з ${Installer.FEATURES.size}"); requestLayout(); invalidate() }
+    }
+    private fun openPicker(focus: Int = 0) {
+        if (running) return
+        val s = selSet()
+        val keys = Installer.APPS.map { it.pkg } + Installer.FEATURES.map { it.first }
+        val labels = Installer.APPS.map { a -> a.name + if (Installer.installed(this, a.pkg)) L("  (уже стоит)", "  (вже є)") else "" } +
+            Installer.FEATURES.map { L(it.second, it.third) }
+        val rows = listOf(L("Всё", "Усе"), L("Ничего", "Нічого")) + keys.indices.map { (if (keys[it] in s) "☑  " else "☐  ") + labels[it] }
+        dlg.menu(L("Что ставить и делать", "Що ставити й робити"), rows, focus, keepOpen = true) { k ->
+            when (k) {
+                0 -> s.addAll(keys)
+                1 -> s.clear()
+                else -> keys[k - 2].let { if (it in s) s.remove(it) else s.add(it) }
+            }
+            prefs.edit().putStringSet("setup_sel", s).apply()
+            updateSelChip(); openPicker(k)
+        }
+    }
+
     private val lines = mutableListOf<String>()
     private fun log(s: String) {
         // download progress replaces its own previous line
@@ -456,12 +571,27 @@ class SetupActivity : Activity() {
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    // ---- system screens the installer opens, waiting until the user comes back ----
+    @Volatile private var waiter: java.util.concurrent.CountDownLatch? = null
+    private var leftForAsk = false
+    private fun askAndWait(i: Intent) {   // worker thread
+        val l = java.util.concurrent.CountDownLatch(1); waiter = l; leftForAsk = false
+        ui.post { try { startActivityForResult(i.setFlags(i.flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv()), 7) } catch (e: Exception) { l.countDown() } }
+        l.await(15, java.util.concurrent.TimeUnit.MINUTES); waiter = null
+    }
+    override fun onPause() { super.onPause(); if (waiter != null) leftForAsk = true }
+    override fun onResume() { super.onResume(); if (leftForAsk) { leftForAsk = false; waiter?.countDown() } }
+    @Deprecated("Deprecated in Java") override fun onActivityResult(req: Int, res: Int, data: Intent?) { super.onActivityResult(req, res, data); if (req == 7) { leftForAsk = false; waiter?.countDown() } }
+
+    /** Microphone and USB reading are asked for first (the normal Android permission windows). */
     private fun go() {
         if (running) return
+        val need = listOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.READ_EXTERNAL_STORAGE).filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (need.isNotEmpty() && !askedPerms && Build.VERSION.SDK_INT >= 23) { askedPerms = true; requestPermissions(need.toTypedArray(), 8); return }
         running = true; lines.clear(); logView.text = ""
         val prof = profile
         thread {
-            try { Installer.run(applicationContext, prof) { s -> ui.post { log(s) } } }
+            try { Installer.run(applicationContext, prof, { s -> ui.post { log(s) } }) { i -> askAndWait(i) } }
             catch (e: Throwable) { ui.post { log("✗ ${e.message}") } }
             ui.post {
                 running = false
@@ -476,6 +606,10 @@ class SetupActivity : Activity() {
             log(L("Spotify: открой Aurora Store (Магазин) и найди Spotify.", "Spotify: відкрий Aurora Store (Магазин) і знайди Spotify."))
     }
 
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (selChip != null && dlg.isOpen) { if (dlg.onKey(e)) return true }
+        return super.dispatchKeyEvent(e)
+    }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && running) return true   // do not leave in the middle
         return super.onKeyDown(keyCode, event)

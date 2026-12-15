@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0B0D12">
+<title>Glass</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --bg:#0B0D12; --fg:#F4F1EA; --dim:rgba(244,241,234,.62); --glass:rgba(255,255,255,.075); --rim:rgba(255,255,255,.22); --accent:#E59BFF; --warm:#FFB38A; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:15px/1.4 Manrope, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { overflow-x:hidden; }
+  /* the lights behind the glass, as on the TV's boot screen */
+  .bgl { position:fixed; inset:-20%; z-index:0; pointer-events:none; filter:blur(60px); opacity:.85; }
+  .bgl i { position:absolute; width:46vmax; height:46vmax; border-radius:50%; animation:roam 22s ease-in-out infinite alternate; }
+  .bgl i:nth-child(1){ background:#FF7A4D; left:-5%; top:5%; }
+  .bgl i:nth-child(2){ background:#6B8CFF; right:-10%; top:30%; animation-duration:27s; animation-delay:-6s; }
+  .bgl i:nth-child(3){ background:#B36BFF; left:20%; bottom:-15%; animation-duration:31s; animation-delay:-12s; opacity:.8; }
+  @keyframes roam { 0%{transform:translate(0,0) scale(1)} 50%{transform:translate(12vw,-8vh) scale(1.15)} 100%{transform:translate(-10vw,10vh) scale(.9)} }
+  main { position:relative; z-index:1; max-width:560px; margin:0 auto; padding:18px 16px calc(28px + env(safe-area-inset-bottom)); }
+  h1 { font-size:30px; font-weight:300; letter-spacing:.5px; margin:6px 2px 2px; }
+  .sub { color:var(--dim); margin:0 2px 16px; font-size:13px; }
+  .card { position:relative; background:linear-gradient(180deg, rgba(255,255,255,.12), rgba(255,255,255,.04)); border:1px solid var(--rim); border-radius:24px;
+          padding:16px; margin:12px 0; backdrop-filter:blur(22px) saturate(160%); -webkit-backdrop-filter:blur(22px) saturate(160%);
+          box-shadow:inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(255,255,255,.06), 0 10px 30px rgba(0,0,0,.25); }
+  .card h2 { font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; font-weight:600; }
+  .tvs { display:flex; gap:8px; overflow-x:auto; padding-bottom:2px; scrollbar-width:none; }
+  .chip { flex:none; border:1px solid var(--rim); background:var(--glass); color:var(--fg); border-radius:999px; padding:9px 15px; font:inherit; font-weight:600;
+          box-shadow:inset 0 1px 0 rgba(255,255,255,.3); cursor:pointer; transition:transform .15s, background .2s; }
+  .chip:active { transform:scale(.96); }
+  .chip.on { background:#F4F1EA; color:#15181F; border-color:#fff; }
+  .chip .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#777; margin-right:7px; vertical-align:1px; }
+  .chip .dot.ok { background:#7FD69A; box-shadow:0 0 8px #7FD69A; }
+  .status { color:var(--dim); font-size:13px; margin-top:10px; min-height:18px; }
+  .chat { max-height:42vh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; margin-bottom:10px; }
+  .msg { max-width:86%; padding:10px 14px; border-radius:18px; border:1px solid var(--rim); box-shadow:inset 0 1px 0 rgba(255,255,255,.3); white-space:pre-wrap; animation:in .25s ease-out; }
+  .msg.me { align-self:flex-end; background:rgba(160,101,216,.32); }
+  .msg.ai { align-self:flex-start; background:rgba(255,255,255,.09); }
+  .msg.wait { color:var(--dim); }
+  @keyframes in { from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none} }
+  .row { display:flex; gap:8px; }
+  input[type=text] { flex:1; min-width:0; background:rgba(0,0,0,.25); border:1px solid var(--rim); color:var(--fg); border-radius:999px; padding:12px 16px; font:inherit; outline:none; }
+  input[type=text]:focus { border-color:rgba(255,255,255,.5); }
+  .go { flex:none; width:46px; height:46px; border-radius:50%; border:1px solid #fff; background:#F4F1EA; color:#15181F; font-size:20px; cursor:pointer; }
+  .pad { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; max-width:300px; margin:4px auto 0; }
+  .k { aspect-ratio:1/1; border-radius:22px; border:1px solid var(--rim); background:var(--glass); color:var(--fg); font-size:22px; cursor:pointer;
+       box-shadow:inset 0 1px 0 rgba(255,255,255,.3); transition:transform .1s, background .2s; display:flex; align-items:center; justify-content:center; }
+  .k:active { transform:scale(.93); background:rgba(255,255,255,.2); }
+  .k.ok { border-radius:50%; background:rgba(255,255,255,.16); font-size:15px; font-weight:700; }
+  .k.blank { visibility:hidden; }
+  .keys2 { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; margin-top:12px; }
+  .keys2 .k { aspect-ratio:auto; height:48px; border-radius:16px; font-size:16px; }
+  .apps { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; }
+  .app { text-align:left; border:1px solid var(--rim); background:var(--glass); color:var(--fg); border-radius:16px; padding:12px; font:inherit; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .empty { text-align:center; padding:26px 10px; }
+  .empty p { color:var(--dim); }
+  .big { display:inline-block; margin-top:8px; padding:13px 22px; border-radius:999px; border:1px solid #fff; background:#F4F1EA; color:#15181F; font:inherit; font-weight:700; cursor:pointer; }
+  .tabs { display:flex; gap:6px; background:rgba(0,0,0,.2); border:1px solid var(--rim); border-radius:999px; padding:4px; margin:12px 0 0; }
+  .tabs button { flex:1; border:0; background:transparent; color:var(--dim); padding:9px 4px; border-radius:999px; font:inherit; font-weight:600; cursor:pointer; }
+  .tabs button.on { background:rgba(255,255,255,.16); color:var(--fg); box-shadow:inset 0 1px 0 rgba(255,255,255,.3); }
+  .hide { display:none !important; }
+  .small { font-size:12px; color:var(--dim); }
+  a { color:var(--warm); }
+</style>
+</head>
+<body>
+<div class="bgl"><i></i><i></i><i></i></div>
+<main>
+  <h1>Glass</h1>
+  <p class="sub" id="sub">Управление телевизором</p>
+
+  <section class="card" id="tvCard">
+    <h2 id="tTv">Телевизоры</h2>
+    <div class="tvs" id="tvs"></div>
+    <div class="status" id="status"></div>
+  </section>
+
+  <section class="card empty hide" id="empty">
+    <p id="tEmpty">Пока нет ни одного телевизора.<br>На телевизоре: Настройки лаунчера → «Управление с телефона» → «Показать QR-код».</p>
+    <button class="big" id="scan">Добавить телевизор</button>
+  </section>
+
+  <div id="ui" class="hide">
+    <div class="tabs"><button data-t="ai" class="on" id="tbAi">ИИ</button><button data-t="pad" id="tbPad">Пульт</button><button data-t="apps" id="tbApps">Приложения</button></div>
+
+    <section class="card" data-p="ai">
+      <h2 id="tAsk">Попроси ИИ</h2>
+      <div class="chat" id="chat"></div>
+      <div class="row"><input type="text" id="ask" placeholder="Включи следующую серию…" enterkeyhint="send"><button class="go" id="send">↑</button></div>
+      <p class="small" id="tHint">Например: «включи Наруто», «поставь Мир HD», «сделай громче», «что идёт сейчас?»</p>
+    </section>
+
+    <section class="card hide" data-p="pad">
+      <h2 id="tPad">Пульт</h2>
+      <div class="pad">
+        <span class="k blank"></span><button class="k" data-key="up">▲</button><span class="k blank"></span>
+        <button class="k" data-key="left">◀</button><button class="k ok" data-key="ok">OK</button><button class="k" data-key="right">▶</button>
+        <button class="k" data-key="back">↩</button><button class="k" data-key="down">▼</button><button class="k" data-key="home">⌂</button>
+      </div>
+      <div class="keys2">
+        <button class="k" data-key="volume_down">−</button><button class="k" data-key="volume_up">+</button>
+        <button class="k" data-key="mute">🔇</button><button class="k" data-key="play_pause">⏯</button>
+      </div>
+      <div class="row" style="margin-top:14px"><input type="text" id="typeIn" placeholder="Текст в поле на экране" enterkeyhint="go"><button class="go" id="typeGo">⌨</button></div>
+    </section>
+
+    <section class="card hide" data-p="apps">
+      <h2 id="tApps">Приложения</h2>
+      <div class="apps" id="apps"><span class="small">…</span></div>
+    </section>
+
+    <p class="small" style="text-align:center"><a href="#" id="add">+ <span id="tAdd">Добавить телевизор</span></a> · <a href="#" id="del"><span id="tDel">Удалить выбранный</span></a></p>
+  </div>
+</main>
+<script>
+"use strict";
+const tg = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData !== undefined ? Telegram.WebApp : null;
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#0B0D12"); tg.setBackgroundColor("#0B0D12"); } catch (e) {} }
+const RELAY = "https://ntfy.sh/";
+
+// ---------- language ----------
+const lang = ((tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.language_code) || navigator.language || "ru").slice(0, 2);
+const T = {
+  uk: { sub:"Керування телевізором", tTv:"Телевізори", tEmpty:"Поки немає жодного телевізора.<br>На телевізорі: Налаштування лаунчера → «Керування з телефона» → «Показати QR-код».", scan:"Додати телевізор",
+        tbAi:"ШІ", tbPad:"Пульт", tbApps:"Застосунки", tAsk:"Попроси ШІ", tHint:"Наприклад: «увімкни Наруто», «зроби гучніше», «що зараз іде?»", tPad:"Пульт", tApps:"Застосунки", tAdd:"Додати телевізор", tDel:"Видалити вибраний",
+        ask:"Увімкни наступну серію…", typeIn:"Текст у поле на екрані", online:"на зв'язку", now:"зараз: ", off:"не відповідає (увімкнений? є інтернет?)", wait:"Думаю…", added:"Телевізор додано", bad:"Це не QR-код Glass", delq:"Видалити цей телевізор з телефона?" },
+  en: { sub:"TV control", tTv:"TVs", tEmpty:"No TVs yet.<br>On the TV: Launcher settings → «Phone control» → «Show QR code».", scan:"Add a TV",
+        tbAi:"AI", tbPad:"Remote", tbApps:"Apps", tAsk:"Ask the AI", tHint:"E.g. «play Naruto», «louder», «what's on now?»", tPad:"Remote", tApps:"Apps", tAdd:"Add a TV", tDel:"Remove selected",
+        ask:"Play the next episode…", typeIn:"Text into the field on screen", online:"online", now:"now: ", off:"no answer (is it on? online?)", wait:"Thinking…", added:"TV added", bad:"This is not a Glass QR code", delq:"Remove this TV from the phone?" },
+  ru: { online:"на связи", now:"сейчас: ", off:"не отвечает (включён? есть интернет?)", wait:"Думаю…", added:"Телевизор добавлен", bad:"Это не QR-код Glass", delq:"Удалить этот телевизор с телефона?" }
+};
+const t = Object.assign({}, T.ru, T[lang] || {});
+if (T[lang] && lang !== "ru") for (const [id, v] of Object.entries(T[lang])) { const el = document.getElementById(id); if (el) { if (el.tagName === "INPUT") el.placeholder = v; else el.innerHTML = v; } }
+
+// ---------- storage: Telegram cloud (all your phones) or this browser ----------
+const store = {
+  get: () => new Promise(res => {
+    if (tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast("6.9")) tg.CloudStorage.getItem("tvs", (e, v) => res(JSON.parse(v || localStorage.getItem("tvs") || "[]")));
+    else res(JSON.parse(localStorage.getItem("tvs") || "[]"));
+  }),
+  set: (list) => { const s = JSON.stringify(list); localStorage.setItem("tvs", s); if (tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast("6.9")) tg.CloudStorage.setItem("tvs", s); }
+};
+
+// ---------- crypto: AES-256-GCM, base64url(iv + ciphertext) ----------
+const b64u = { enc: b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+               dec: s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0)) };
+const keys = {};
+async function keyOf(tv) { return keys[tv.t] || (keys[tv.t] = await crypto.subtle.importKey("raw", b64u.dec(tv.k), "AES-GCM", false, ["encrypt", "decrypt"])); }
+async function seal(tv, obj) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyOf(tv), new TextEncoder().encode(JSON.stringify(obj)));
+  const out = new Uint8Array(12 + ct.byteLength); out.set(iv); out.set(new Uint8Array(ct), 12); return b64u.enc(out); }
+async function open(tv, s) { try { const b = b64u.dec(s.trim()); const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, await keyOf(tv), b.slice(12)); return JSON.parse(new TextDecoder().decode(pt)); } catch (e) { return null; } }
+
+// ---------- transport ----------
+let tvs = [], cur = 0, es = null;
+const waiting = {};
+function listen(tv) {
+  if (es) es.close();
+  es = new EventSource(RELAY + tv.t + "/sse");
+  es.onmessage = async ev => { const e = JSON.parse(ev.data); if (e.event !== "message") return; const m = await open(tv, e.message); if (!m || m.from !== "tv") return; const w = waiting[m.re]; if (w) { delete waiting[m.re]; w(m); } };
+}
+async function send(cmd, args = {}, timeout = 15000) {
+  const tv = tvs[cur]; if (!tv) return null;
+  const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const p = new Promise(res => { waiting[id] = res; setTimeout(() => { if (waiting[id]) { delete waiting[id]; res(null); } }, timeout); });
+  await fetch(RELAY + tv.t, { method: "POST", body: await seal(tv, Object.assign({ from: "app", id, ts: Date.now(), cmd }, args)) });
+  return p;
+}
+
+// ---------- UI ----------
+const $ = id => document.getElementById(id);
+function haptic() { try { tg && tg.HapticFeedback.impactOccurred("light"); } catch (e) {} }
+function renderTvs() {
+  $("empty").classList.toggle("hide", tvs.length > 0); $("ui").classList.toggle("hide", tvs.length === 0); $("tvCard").classList.toggle("hide", tvs.length === 0);
+  $("tvs").innerHTML = "";
+  tvs.forEach((tv, i) => { const b = document.createElement("button"); b.className = "chip" + (i === cur ? " on" : ""); b.innerHTML = `<span class="dot${tv.ok ? " ok" : ""}"></span>${tv.n.replace(/</g, "&lt;")}`;
+    b.onclick = () => { cur = i; renderTvs(); select(); }; $("tvs").appendChild(b); });
+}
+async function select() {
+  const tv = tvs[cur]; if (!tv) return;
+  listen(tv); $("status").textContent = "…"; $("apps").innerHTML = '<span class="small">…</span>'; appsLoaded = false;
+  await new Promise(r => setTimeout(r, 600));   // the subscription has to be open before the TV answers
+  const r = await send("ping", {}, 8000);
+  tv.ok = !!r; renderTvs();
+  $("status").textContent = r ? `${t.online} · ${t.now}${r.app || "—"}` : t.off;
+}
+function bubble(text, cls) { const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text; $("chat").appendChild(d); $("chat").scrollTop = 1e9; return d; }
+async function ask() {
+  const q = $("ask").value.trim(); if (!q) return; $("ask").value = ""; haptic();
+  bubble(q, "me"); const w = bubble(t.wait, "ai wait");
+  const r = await send("ask", { text: q }, 250000);
+  w.classList.remove("wait"); w.textContent = r ? (r.answer || r.error || "…") : t.off;
+}
+$("send").onclick = ask; $("ask").onkeydown = e => { if (e.key === "Enter") ask(); };
+document.querySelectorAll("[data-key]").forEach(b => b.onclick = () => { haptic(); send("key", { name: b.dataset.key }, 6000); });
+$("typeGo").onclick = () => { const v = $("typeIn").value; if (!v) return; send("type", { text: v, submit: true }); $("typeIn").value = ""; };
+let appsLoaded = false;
+async function loadApps() {
+  if (appsLoaded) return; const r = await send("apps", {}, 10000); if (!r || !r.apps) { $("apps").innerHTML = `<span class="small">${t.off}</span>`; return; }
+  appsLoaded = true; $("apps").innerHTML = "";
+  r.apps.forEach(a => { const b = document.createElement("button"); b.className = "app"; b.textContent = a.label; b.onclick = () => { haptic(); send("open", { pkg: a.pkg }); }; $("apps").appendChild(b); });
+}
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("[data-p]").forEach(p => p.classList.toggle("hide", p.dataset.p !== b.dataset.t));
+  if (b.dataset.t === "apps") loadApps();
+});
+
+// ---------- pairing ----------
+function parsePair(text) {
+  try { const h = (text.split("#p=")[1] || "").trim(); const o = JSON.parse(new TextDecoder().decode(b64u.dec(h))); if (o.t && o.k) return { t: o.t, k: o.k, n: o.n || "TV" }; } catch (e) {}
+  return null;
+}
+async function addTv(tv) {
+  const i = tvs.findIndex(x => x.t === tv.t || x.n === tv.n && x.k === tv.k);
+  if (i >= 0) tvs[i] = tv; else tvs.push(tv);
+  cur = i >= 0 ? i : tvs.length - 1; store.set(tvs.map(({ t, k, n }) => ({ t, k, n }))); renderTvs(); select();
+  try { tg ? tg.showAlert(t.added + ": " + tv.n) : 0; } catch (e) {}
+}
+function scan() {
+  if (tg && tg.showScanQrPopup) tg.showScanQrPopup({}, text => { const tv = parsePair(text); if (tv) { addTv(tv); return true; } tg.showAlert(t.bad); return true; });
+  else alert(T[lang] ? T[lang].tEmpty.replace("<br>", "\n") : "Наведи камеру телефона на QR-код на телевизоре.");
+}
+$("scan").onclick = scan; $("add").onclick = e => { e.preventDefault(); scan(); };
+$("del").onclick = e => { e.preventDefault(); const go = () => { tvs.splice(cur, 1); cur = 0; store.set(tvs.map(({ t, k, n }) => ({ t, k, n }))); renderTvs(); select(); };
+  tg && tg.showConfirm ? tg.showConfirm(t.delq, ok => ok && go()) : (confirm(t.delq) && go()); };
+
+(async () => {
+  tvs = await store.get();
+  // opened from the QR code with the phone camera: pair, then drop the key from the address bar
+  const fromLink = location.hash.includes("p=") ? parsePair(location.href) : null;
+  if (fromLink) { history.replaceState(null, "", location.pathname); await addTv(fromLink); }
+  renderTvs(); if (tvs.length && !fromLink) select();
+})();
+</script>
+</body>
+</html>

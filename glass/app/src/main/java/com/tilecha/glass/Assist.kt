@@ -114,8 +114,8 @@ object AiSession {
         ask(null, wav)
     }
 
-    fun ask(text: String?, wav: ByteArray?) {
-        if (key().isEmpty()) { setStatus(null); return }
+    fun ask(text: String?, wav: ByteArray?, done: ((String) -> Unit)? = null) {
+        if (key().isEmpty()) { setStatus(null); done?.invoke(L("Нет ключа Gemini API на телевизоре", "Немає ключа Gemini API на телевізорі")); return }
         val id = job.incrementAndGet()
         stopVoice()
         val um = Msg(true, text ?: "🎤 …"); msgs += um
@@ -145,13 +145,13 @@ object AiSession {
                     val ans = a.ifBlank { L("Готово.", "Готово.") }
                     history += Gemini.Turn(true, said.get().orEmpty().ifBlank { "(голос)" }); history += Gemini.Turn(false, ans)
                     while (history.size > 24) history.removeAt(0)
-                    msgs += Msg(false, ans); setStatus(null)
+                    msgs += Msg(false, ans); setStatus(null); done?.invoke(ans)
                     if (panel == null) GlassAccess.inst?.bubble(ans, 7000)
                     say(ans, id)
                 }.onFailure { e ->
                     um.failed = true
                     val m = if (e is java.io.IOException) L("Нет связи с ИИ: проверь интернет или VPN.", "Немає звʼязку з ШІ: перевір інтернет або VPN.") else L("Ошибка: ", "Помилка: ") + (e.message ?: e.javaClass.simpleName).take(160)
-                    setStatus(m); if (panel == null) GlassAccess.inst?.bubble(m, 5000)
+                    setStatus(m); done?.invoke(m); if (panel == null) GlassAccess.inst?.bubble(m, 5000)
                 }
             }
         }
@@ -356,7 +356,9 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             "Continue watching: when the user names a series/anime without an episode (or says продолжи / дальше / следующую), play the episode that is next in the queue: if the app shows where the user stopped (Продолжить, a watched mark, a progress bar, История), use that; otherwise take the watch log below and play the episode after the last one logged (same season), or episode 1 if it is not in the log. Say which season and episode you started. " +
             "After a film/episode starts playing, call remember_watch with the title as the user knows it, the app label, season, episode and the voice-over you chose. Voice-over: if the user names one (\"в LostFilm\", \"с озвучкой Кубик в Кубе\", \"в оригинале\"), use it and remember it: from then on it is the main one for that title (and the default for new titles in that app); otherwise, for a title in the watch log use the same voice-over again; for a new title in an app use the voice-over most used in that app in the log; only if neither fits take the first one that has the needed season. " +
             "Prefer click by text over arrow keys; use arrows only when click fails. Buttons without text are listed as icon <name> (e.g. icon search IB = search): click them by that text. Streaming apps like Twitch are web apps: their screen still lists texts, search through their search icon. YouTube is for clips, music, trailers, bloggers. " +
-            "Be quick: click and key already return the new screen, do not call screen right after them; do not explain steps, just do them. Never reply that it is done or playing unless the last screen is the player; if you really cannot get there, say exactly where you stopped and why. " +
+            "Be quick: click and key already return the new screen, do not call screen right after them; do not explain steps, just do them; when the next 2-5 actions are clear from the screen (e.g. click the season, then the episode), send them together with do_steps (only actions on items you can see on the screen by their text; never a blind run of arrow keys). " +
+            "CHECK BEFORE PLAYING: on the details page, before pressing play, make sure its title (and year, if the user chose by year) is the one you picked; if it is another film (a recommendation, a different year), go back and pick again. After play starts, check the player or page still shows that title. " +
+            "SEVERAL TITLES: when the search shows several different works with the same or a similar name (different years, film vs series, remakes) and the user did not say which, do not scroll around guessing: stop and ask ONE short question listing them numbered as they appear on the screen, top to bottom, with year and type, e.g. \"Нашёл несколько: 1) Желание, 2009, фильм; 2) Желание, 2017, сериал; 3) Желание, 1978. Какое включить?\". Leave that screen as it is. The user may answer with a number (\"второй\"), a position (\"последний\", \"второй снизу\" = counted from the bottom of your list), a year (\"тот что 2009\"), a detail (\"сериал\", \"с Кейт Бланшетт\" - check the cards), or \"этот\" (= the item focused on the screen now): call screen, pick that item and go on to play it. If only one result fits the user words exactly (title and year), just take it. Never reply that it is done or playing unless the last screen is the player; if you really cannot get there, say exactly where you stopped and why. " +
             "Use the direct functions when they fit: youtube_play for any video or music, tv_channel for live TV channels (Первый, Мир, Дом кино... ; if it answers with the closest names, retry with the right one). Anything else works in ANY installed app, also ones you have never seen: open_app (it returns the screen and whether the app has_search), then app_search if it has search, else operate the app like a person with a remote: read the screen, click items by their text, type_text into fields, key up/down/left/right/ok to move focus on TV-style screens, back to go back. Check the screen after each step. " +
             "Opening an app is only the first step: if the user asked for something inside it (connect a VPN, find a film, turn a setting on), keep going with screen and click until it is actually done, and only then reply. If a system dialog asks for permission for what the user requested, accept it.\n" +
             "After an action reply with one short sentence. Otherwise answer briefly (1-3 sentences), plain text, no markdown or links, in the user's language (Russian, Ukrainian or English).\nLauncher settings you can change yourself: weather city (set_weather_city; it also sets the clock time zone), wallpaper (set_wallpaper). Never press the home key to go to the launcher: use open_app with package com.tilecha.glass or key home (it opens the launcher safely).\n" +
@@ -386,6 +388,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             .put(f("open_link", "Open a link or deep link (https://... or app scheme) in a specific app or the default one.", s("url", "URL"), s("package", "optional package name"), req = listOf("url")))
             .put(f("screen", "Read what is on the TV screen now: texts, buttons, fields of the app in front."))
             .put(f("click", "Click a button or item on the screen by its visible text.", s("text", "visible text or part of it")))
+            .put(f("do_steps", "Several screen actions in one call (faster than one by one), when you already know them from the screen: one per line, \"click: <text>\", \"key: down|up|left|right|ok|back\", \"type: <text>\", \"submit: <text>\" (types and presses search). Stops at the first failure and returns the screen.", s("steps", "the lines")))
             .put(f("type_text", "Type text into the focused or first text field on screen.", s("text", "text"), Triple("submit", "boolean", "press Enter/search after typing"), req = listOf("text")))
             .put(f("key", "Press a remote key. Arrows and ok move focus and press the focused item (returns the screen after).", s("name", "one of: up, down, left, right, ok, menu, back, home, play_pause, next, previous, stop, volume_up, volume_down, mute")))
             .put(f("set_volume", "Set the TV volume.", Triple("percent", "integer", "0-100")))
@@ -439,8 +442,9 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 start(i); leaveAndSettle(); ok("opened").put("screen", GlassAccess.inst?.dump() ?: "")
             }
             "screen" -> { leaveAndSettle(); GlassAccess.inst?.dump()?.let { JSONObject().put("screen", it) } ?: err("screen reader service is off") }
-            "click" -> { leaveAndSettle(); val r = GlassAccess.inst?.click(a.optString("text")) ?: return err("screen reader service is off"); Thread.sleep(700); (if (r.startsWith("clicked") || r.startsWith("tapped")) ok(r) else err(r)).put("screen", GlassAccess.inst?.dump() ?: "") }
-            "type_text" -> { leaveAndSettle(); val r = GlassAccess.inst?.type(a.optString("text"), a.optBoolean("submit")) ?: return err("screen reader service is off"); if (a.optBoolean("submit")) Thread.sleep(900); (if (r == "typed") ok(r) else err(r)).put("screen", GlassAccess.inst?.dump() ?: "") }
+            "click" -> { leaveAndSettle(); val before = GlassAccess.inst?.dump() ?: ""; val r = GlassAccess.inst?.click(a.optString("text")) ?: return err("screen reader service is off"); val ok = r.startsWith("clicked") || r.startsWith("tapped"); (if (ok) ok(r) else err(r)).put("screen", if (ok) settle(before, 2500) else before) }
+            "do_steps" -> steps(a.optString("steps"))
+            "type_text" -> { leaveAndSettle(); val before = GlassAccess.inst?.dump() ?: ""; val r = GlassAccess.inst?.type(a.optString("text"), a.optBoolean("submit")) ?: return err("screen reader service is off"); (if (r == "typed") ok(r) else err(r)).put("screen", settle(before, if (a.optBoolean("submit")) 3000 else 600)) }
             "key" -> key(a.optString("name"))
             "set_volume" -> {
                 val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -504,13 +508,49 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
         if (AiSession.panel == null) return
         val l = CountDownLatch(1)
         ui.post { AiSession.panel?.leave(); AiSession.panel = null; l.countDown() }
-        l.await(2, TimeUnit.SECONDS); Thread.sleep(400)
+        l.await(2, TimeUnit.SECONDS); Thread.sleep(250)
     }
     /** Before reading the screen: no overlay on top, and an app that was just opened has had time to draw. */
     private fun leaveAndSettle() {
         leave()
-        val wait = 1800 - (System.currentTimeMillis() - launchedAt)
-        if (wait > 0) Thread.sleep(wait)
+        // an app that was just opened: wait until its screen has content and stops changing (not a fixed pause)
+        val until = launchedAt + 5000
+        var last = ""; var stable = 0
+        while (System.currentTimeMillis() < until) {
+            val d = GlassAccess.inst?.dump() ?: return
+            if (d.lines().size > 4 && !d.startsWith("App: " + ctx.packageName) && d == last) { if (++stable >= 2) return } else stable = 0
+            last = d; Thread.sleep(150)
+        }
+    }
+
+    /** The screen after an action: as soon as it has changed and stayed the same for a moment (max [max] ms). */
+    private fun settle(before: String, max: Long): String {
+        val t0 = System.currentTimeMillis(); var last = before; var stable = 0
+        while (System.currentTimeMillis() - t0 < max) {
+            Thread.sleep(120)
+            val d = GlassAccess.inst?.dump() ?: return ""
+            if (d != before && d == last) { if (++stable >= 2) return d } else stable = 0
+            last = d
+        }
+        return last
+    }
+
+    /** Several actions in one go (one model round instead of many): lines "click: text", "key: down", "type: text", "submit: text". Stops at the first failure. */
+    private fun steps(script: String): JSONObject {
+        val log = JSONArray(); var last = JSONObject()
+        for (line in script.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(12)) {
+            val verb = line.substringBefore(':').trim().lowercase(); val arg = line.substringAfter(':', "").trim()
+            last = when (verb) {
+                "click" -> call("click", JSONObject().put("text", arg))
+                "key", "press" -> call("key", JSONObject().put("name", arg))
+                "type", "type_text", "text" -> call("type_text", JSONObject().put("text", arg))
+                "submit", "search" -> if (arg.isEmpty() || arg == "true") call("key", JSONObject().put("name", "ok")) else call("type_text", JSONObject().put("text", arg).put("submit", true))
+                else -> err("unknown step: $line")
+            }
+            log.put(line + " -> " + (last.optString("result").ifEmpty { last.optString("error") }))
+            if (last.has("error")) break
+        }
+        return JSONObject().put("steps", log).put("screen", last.optString("screen").ifEmpty { GlassAccess.inst?.dump() ?: "" })
     }
 
     private fun key(n: String): JSONObject {
@@ -522,9 +562,9 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 val code = mapOf("up" to 19, "down" to 20, "left" to 21, "right" to 22, "ok" to 23, "menu" to 82)[n.lowercase()]!!
                 // an on-screen keyboard would take these keys (ok types a letter): close it first
                 if (GlassAccess.inst?.keyboardShown() == true) { GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(400) }
+                val before = GlassAccess.inst?.dump() ?: ""
                 if (!Shell.key(ctx, code)) return err("key press is not available")
-                Thread.sleep(500)
-                return JSONObject().put("result", "pressed").put("screen", GlassAccess.inst?.dump() ?: "")
+                return JSONObject().put("result", "pressed").put("screen", settle(before, if (code == 23) 2500 else 1000))
             }
             "back" -> { leave(); GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) ?: return err("screen reader service is off") }
             // not the Home key: on this TV Home over the launcher switches to the TV input ("no signal")
@@ -763,6 +803,9 @@ class GlassAccess : AccessibilityService() {
             })
         } catch (e: Exception) { done(null) }
     }
+
+    /** The app on screen now, by name (for the phone remote). */
+    fun foreground(): String = (lastPkg ?: "").let { p -> try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p, 0)).toString() } catch (e: Exception) { p } }
 
     fun keyboardShown() = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (e: Exception) { false }
     /** All visible text under a node, joined (a card: title, episodes, rating). */

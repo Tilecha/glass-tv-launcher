@@ -55,6 +55,8 @@ object Shell {
     fun key(ctx: Context, code: Int) = run(ctx, "input keyevent $code") != null
 
     /** Installs an APK file of ours (pushed over the adb link, then pm install). Returns null on success, else the error. */
+    fun available(ctx: Context) = run(ctx, "echo ok")?.contains("ok") == true
+
     @Synchronized fun install(ctx: Context, f: File): String? {
         repeat(2) {
             try {

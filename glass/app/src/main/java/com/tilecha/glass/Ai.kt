@@ -466,7 +466,7 @@ class AiPanel(ctx: Context, private val S: Float, private val L: (String, String
     }
 
     init {
-        isClickable = true
+        isClickable = true; isFocusable = false   // a clickable root would take the focus on a TV and the remote could not reach the input
         background = bg
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         col.addView(tv(44, true, Color.WHITE).apply { text = L("ИИ-ассистент", "ШІ-асистент") })
@@ -505,7 +505,7 @@ class AiPanel(ctx: Context, private val S: Float, private val L: (String, String
 
     fun open() {
         alpha = 0f; animate().alpha(1f).setDuration(220).start()
-        micBtn.requestFocus()
+        micBtn.requestFocus(); post { if (!micBtn.isFocused && !input.isFocused) micBtn.requestFocus() }
         render()
     }
 

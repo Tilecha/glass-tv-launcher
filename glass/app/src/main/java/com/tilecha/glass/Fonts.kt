@@ -92,7 +92,7 @@ object Pointer {
         walk(root)
     }
     private fun make(s: Float): android.view.PointerIcon {
-        val z = maxOf(1f, s) * 1.4f
+        val z = maxOf(1f, s) * 0.85f
         val w = (26 * z).toInt(); val h = (34 * z).toInt()
         val b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(b)
