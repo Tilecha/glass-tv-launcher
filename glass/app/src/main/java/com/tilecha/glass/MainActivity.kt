@@ -575,7 +575,7 @@ class MainActivity : Activity() {
     private fun cityChanged(tz: String) {
         refreshWeather()
         if (prefs.getBoolean("tz_auto", true) && tz.isNotBlank()) setTimeZone(tz)
-        openSettings(2)
+        openSettingsAt("city")
     }
 
     /** System time zone through the TV's own adb (shell has SET_TIME_ZONE). [tz] comes from the network: only zone-name characters pass. */
@@ -720,69 +720,78 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Settings ids in the order shown: most needed first, rare and dangerous ones at the end. */
+    private val settingsOrder = listOf("lang", "wall", "city", "clock", "phone", "key", "groq", "speech", "voice_on", "voice", "watch", "mic", "kbd",
+        "net", "tvset", "apps", "saver", "drift", "glass", "anim", "theme", "m3u", "upd", "upd_auto", "setup", "tasks", "stock")
+    private fun openSettingsAt(id: String) = openSettings(settingsOrder.indexOf(id).coerceAtLeast(0))
+
     private fun openSettings(focus: Int = 0) {
-        val opts = listOf(
-            L("Язык: Русский", "Мова: Українська") + L("  (лаунчер и система)", "  (лаунчер і система)"),
-            L("ИИ: ключ Gemini API ", "ШІ: ключ Gemini API ") + (if (prefs.getString("gemini_key", "").isNullOrBlank()) L("(не задан)", "(не задано)") else L("(задан)", "(задано)")),
-            L("Город погоды: ", "Місто погоди: ") + city().first,
-            L("Фон: ", "Фон: ") + themeName(),
-            L("Часы: ", "Годинник: ") + (if (prefs.getInt("clock", 0) == 0) L("24 часа", "24 години") else L("12 часов", "12 годин")) + " · " + java.util.TimeZone.getDefault().id,
-            L("Заставка: ", "Заставка: ") + listOf(L("через 5 мин", "через 5 хв"), L("через 15 мин", "через 15 хв"), L("выключена", "вимкнена"))[prefs.getInt("saver", 0)],
-            L("Часы на заставке: ", "Годинник на заставці: ") + (if (prefs.getInt("drift", 0) == 0) L("летают, как DVD", "літають, як DVD") else L("по центру", "по центру")),
-            L("Стекло: ", "Скло: ") + listOf(L("оптическое (видеочип)", "оптичне (відеочип)"), L("упрощённое", "спрощене"), L("без размытия", "без розмиття"))[prefs.getInt("glass", 0).coerceIn(0, 2)],
-            L("Анимация запуска: ", "Анімація запуску: ") + (if (prefs.getInt("anim", 0) == 0) L("вкл", "увімк") else L("выкл", "вимк")),
-            L("Все приложения", "Усі застосунки"),
-            L("Сеть: Wi-Fi или кабель", "Мережа: Wi-Fi або кабель"),
-            L("Системные настройки телевизора", "Системні налаштування телевізора"),
-            L("ИИ: озвучка ответов: ", "ШІ: озвучення відповідей: ") + listOf(L("выкл", "вимк"), L("голос телевизора (сразу)", "голос телевізора (одразу)"), L("голос Gemini (медленнее)", "голос Gemini (повільніше)"))[prefs.getInt("ai_voice", 1).coerceIn(0, 2)],
-            L("Микрофон пульта в приложениях: ", "Мікрофон пульта в застосунках: ") + (if (micEverywhere()) L("ввод в поиск или ИИ", "введення в пошук або ШІ") else L("выкл", "вимк")),
-            L("ТВ-каналы: свой плейлист ", "ТБ-канали: свій плейлист ") + (if (prefs.getString("ch_url", "").isNullOrBlank()) L("(не задан)", "(не задано)") else L("(задан)", "(задано)")),
-            L("Тема приложений: ", "Тема застосунків: ") + (if (prefs.getInt("sys_night", 0) == 1) L("тёмная", "темна") else L("светлая", "світла")),
-            L("Распознавание речи: ", "Розпізнавання мовлення: ") + (if (prefs.getString("groq_key", "").isNullOrBlank()) L("Gemini (ключ Groq не задан)", "Gemini (ключ Groq не задано)") else "Whisper (Groq)"),
-            L("Установщик: программы, очистка, профиль ТВ", "Встановлювач: програми, очищення, профіль ТВ"),
-            L("Перейти на старый (заводской) лаунчер", "Перейти на старий (заводський) лаунчер"),
-            L("Диспетчер задач: нагрузка и процессы", "Диспетчер завдань: навантаження і процеси"),
-            L("Язык речи: ", "Мова мовлення: ") + speechLangName(prefs.getString("speech_lang", "auto") ?: "auto"),
-            L("Голос озвучки ответов…", "Голос озвучення відповідей…"),
-            L("Обновления: версия ", "Оновлення: версія ") + "1.${Updater.current(this)}" + L(" · проверить", " · перевірити"),
-            L("Клавиатура: ", "Клавіатура: ") + keyboardName(),
-            L("Автообновление: ", "Автооновлення: ") + (if (prefs.getBoolean("upd_auto", true)) L("вкл (проверка раз в день)", "увімк (перевірка раз на день)") else L("выкл", "вимк")),
-            L("Управление с телефона (Telegram): ", "Керування з телефона (Telegram): ") + (if (Remote.enabled(this)) L("вкл", "увімк") else L("выкл", "вимк"))
-        )
-        dlg.menu(L("Настройки лаунчера", "Налаштування лаунчера"), opts, focus) { w ->
-            when (w) {
-                10, 11 -> backToSettings = w
+        val tick = "\u2713  "
+        val label = mapOf(
+            "lang" to L("Язык: Русский", "Мова: Українська") + L("  (лаунчер и система)", "  (лаунчер і система)"),
+            "wall" to L("Фон: ", "Фон: ") + themeName(),
+            "city" to L("Город погоды: ", "Місто погоди: ") + city().first,
+            "clock" to L("Часы: ", "Годинник: ") + (if (prefs.getInt("clock", 0) == 0) L("24 часа", "24 години") else L("12 часов", "12 годин")) + " · " + java.util.TimeZone.getDefault().id,
+            "phone" to L("Управление с телефона (Telegram): ", "Керування з телефона (Telegram): ") + (if (Remote.enabled(this)) L("вкл", "увімк") else L("выкл", "вимк")),
+            "key" to L("ИИ: ключ Gemini API ", "ШІ: ключ Gemini API ") + (if (prefs.getString("gemini_key", "").isNullOrBlank()) L("(не задан)", "(не задано)") else L("(задан)", "(задано)")),
+            "groq" to L("Распознавание речи: ", "Розпізнавання мовлення: ") + (if (prefs.getString("groq_key", "").isNullOrBlank()) L("Gemini (ключ Groq не задан)", "Gemini (ключ Groq не задано)") else "Whisper (Groq)"),
+            "speech" to L("Язык речи: ", "Мова мовлення: ") + speechLangName(prefs.getString("speech_lang", "auto") ?: "auto"),
+            "voice_on" to L("ИИ: озвучка ответов: ", "ШІ: озвучення відповідей: ") + listOf(L("выкл", "вимк"), L("голос телевизора (сразу)", "голос телевізора (одразу)"), L("голос Gemini (медленнее)", "голос Gemini (повільніше)"))[prefs.getInt("ai_voice", 1).coerceIn(0, 2)],
+            "voice" to L("Голос озвучки ответов…", "Голос озвучення відповідей…"),
+            "watch" to L("ИИ во время просмотра: ", "ШІ під час перегляду: ") + (if (prefs.getBoolean("ai_watch", true)) L("окно закрывается, ответ поверх видео", "вікно закривається, відповідь поверх відео") else L("окно остаётся открытым", "вікно лишається відкритим")),
+            "mic" to L("Микрофон пульта в приложениях: ", "Мікрофон пульта в застосунках: ") + (if (micEverywhere()) L("ввод в поиск или ИИ", "введення в пошук або ШІ") else L("выкл", "вимк")),
+            "kbd" to L("Клавиатура: ", "Клавіатура: ") + keyboardName(),
+            "net" to L("Сеть: Wi-Fi или кабель", "Мережа: Wi-Fi або кабель"),
+            "tvset" to L("Системные настройки телевизора", "Системні налаштування телевізора"),
+            "apps" to L("Все приложения", "Усі застосунки"),
+            "saver" to L("Заставка: ", "Заставка: ") + listOf(L("через 5 мин", "через 5 хв"), L("через 15 мин", "через 15 хв"), L("выключена", "вимкнена"))[prefs.getInt("saver", 0)],
+            "drift" to L("Часы на заставке: ", "Годинник на заставці: ") + (if (prefs.getInt("drift", 0) == 0) L("летают, как DVD", "літають, як DVD") else L("по центру", "по центру")),
+            "glass" to L("Стекло: ", "Скло: ") + listOf(L("оптическое (видеочип)", "оптичне (відеочип)"), L("упрощённое", "спрощене"), L("без размытия", "без розмиття"))[prefs.getInt("glass", 0).coerceIn(0, 2)],
+            "anim" to L("Анимация запуска: ", "Анімація запуску: ") + (if (prefs.getInt("anim", 0) == 0) L("вкл", "увімк") else L("выкл", "вимк")),
+            "theme" to L("Тема приложений: ", "Тема застосунків: ") + (if (prefs.getInt("sys_night", 0) == 1) L("тёмная", "темна") else L("светлая", "світла")),
+            "m3u" to L("ТВ-каналы: свой плейлист ", "ТБ-канали: свій плейлист ") + (if (prefs.getString("ch_url", "").isNullOrBlank()) L("(не задан)", "(не задано)") else L("(задан)", "(задано)")),
+            "upd" to L("Обновления: версия ", "Оновлення: версія ") + "1.${Updater.current(this)}" + L(" · проверить", " · перевірити"),
+            "upd_auto" to L("Автообновление: ", "Автооновлення: ") + (if (prefs.getBoolean("upd_auto", true)) L("вкл (проверка раз в день)", "увімк (перевірка раз на день)") else L("выкл", "вимк")),
+            "setup" to L("Установщик: программы, очистка, профиль ТВ", "Встановлювач: програми, очищення, профіль ТВ"),
+            "tasks" to L("Диспетчер задач: нагрузка и процессы", "Диспетчер завдань: навантаження і процеси"),
+            "stock" to L("Перейти на старый (заводской) лаунчер", "Перейти на старий (заводський) лаунчер"))
+        dlg.menu(L("Настройки лаунчера", "Налаштування лаунчера"), settingsOrder.map { label[it] ?: it }, focus) { w ->
+            when (settingsOrder[w]) {
+                "net", "tvset" -> backToSettings = w
+                else -> Unit
             }
-            when (w) {
-                0 -> { val codes = listOf("ru", "uk", "en"); dlg.menu(L("Язык", "Мова"), listOf("Русский", "Українська", "English").mapIndexed { i, t -> (if (codes[i] == lang) "вњ“  " else "     ") + t }, codes.indexOf(lang).coerceAtLeast(0)) { k -> if (codes[k] != lang) setLanguage(codes[k]) } }
-                1 -> askKey()
-                2 -> openCityMenu()
-                3 -> openWallpapers()
-                4 -> openClockMenu()
-                5 -> choose(L("Заставка", "Заставка"), listOf(L("через 5 мин", "через 5 хв"), L("через 15 мин", "через 15 хв"), L("выключена", "вимкнена")), prefs.getInt("saver", 0), w) { k -> prefs.edit().putInt("saver", k).apply(); resetIdle() }
-                6 -> choose(L("Часы на заставке", "Годинник на заставці"), listOf(L("летают, как DVD", "літають, як DVD"), L("по центру", "по центру")), prefs.getInt("drift", 0), w) { k -> prefs.edit().putInt("drift", k).apply() }
-                7 -> choose(L("Стекло", "Скло"), listOf(L("оптическое (видеочип)", "оптичне (відеочип)"), L("упрощённое", "спрощене"), L("без размытия", "без розмиття")), prefs.getInt("glass", 0).coerceIn(0, 2), w) { k -> prefs.edit().putInt("glass", k).apply(); applyGlassPref(); invalidateTiles() }
-                8 -> choose(L("Анимация запуска", "Анімація запуску"), listOf(L("вкл", "увімк"), L("выкл", "вимк")), prefs.getInt("anim", 0), w) { k -> prefs.edit().putInt("anim", k).apply() }
-                9 -> openAllApps()
-                10 -> openNetwork()
-                11 -> startComp("com.cvte.settings", "com.cvte.settings.Settings")
-                12 -> choose(L("ИИ: озвучка ответов", "ШІ: озвучення відповідей"), listOf(L("выкл", "вимк"), L("голос телевизора (сразу)", "голос телевізора (одразу)"), L("голос Gemini (медленнее)", "голос Gemini (повільніше)")), prefs.getInt("ai_voice", 1).coerceIn(0, 2), w) { k -> prefs.edit().putInt("ai_voice", k).apply() }
-                13 -> choose(L("Микрофон пульта в приложениях", "Мікрофон пульта в застосунках"), listOf(L("ввод в поиск или ИИ", "введення в пошук або ШІ"), L("выкл", "вимк")), if (micEverywhere()) 0 else 1, w) { k -> prefs.edit().putInt("mic_global", 1 - k).apply(); applyMicSetup() }
-                15 -> dlg.menu(L("Тема приложений", "Тема застосунків"), listOf(L("светлая", "світла"), L("тёмная", "темна")).mapIndexed { i, t -> (if (i == prefs.getInt("sys_night", 0)) "вњ“  " else "     ") + t }, prefs.getInt("sys_night", 0)) { k -> if (k != prefs.getInt("sys_night", 0)) setSystemTheme(k == 1) { openSettings(w) } else ui.postDelayed({ openSettings(w) }, 250) }
-                17 -> { dlg.close(); startActivity(Intent(this, SetupActivity::class.java)) }
-                18 -> dlg.menu(L("Перейти на старый лаунчер?", "Перейти на старий лаунчер?"), listOf(L("Да: Glass выключится полностью", "Так: Glass вимкнеться повністю"), L("Нет", "Ні"))) { c ->
+            when (settingsOrder[w]) {
+                "lang" -> { val codes = listOf("ru", "uk", "en"); dlg.menu(L("Язык", "Мова"), listOf("Русский", "Українська", "English").mapIndexed { i, t -> (if (codes[i] == lang) tick else "     ") + t }, codes.indexOf(lang).coerceAtLeast(0)) { k -> if (codes[k] != lang) setLanguage(codes[k]) else ui.postDelayed({ openSettings(w) }, 250) } }
+                "key" -> askKey()
+                "city" -> openCityMenu()
+                "wall" -> openWallpapers()
+                "clock" -> openClockMenu()
+                "saver" -> choose(L("Заставка", "Заставка"), listOf(L("через 5 мин", "через 5 хв"), L("через 15 мин", "через 15 хв"), L("выключена", "вимкнена")), prefs.getInt("saver", 0), w) { k -> prefs.edit().putInt("saver", k).apply(); resetIdle() }
+                "drift" -> choose(L("Часы на заставке", "Годинник на заставці"), listOf(L("летают, как DVD", "літають, як DVD"), L("по центру", "по центру")), prefs.getInt("drift", 0), w) { k -> prefs.edit().putInt("drift", k).apply() }
+                "glass" -> choose(L("Стекло", "Скло"), listOf(L("оптическое (видеочип)", "оптичне (відеочип)"), L("упрощённое", "спрощене"), L("без размытия", "без розмиття")), prefs.getInt("glass", 0).coerceIn(0, 2), w) { k -> prefs.edit().putInt("glass", k).apply(); applyGlassPref(); invalidateTiles() }
+                "anim" -> choose(L("Анимация запуска", "Анімація запуску"), listOf(L("вкл", "увімк"), L("выкл", "вимк")), prefs.getInt("anim", 0), w) { k -> prefs.edit().putInt("anim", k).apply() }
+                "apps" -> openAllApps()
+                "net" -> openNetwork()
+                "tvset" -> startComp("com.cvte.settings", "com.cvte.settings.Settings")
+                "voice_on" -> choose(L("ИИ: озвучка ответов", "ШІ: озвучення відповідей"), listOf(L("выкл", "вимк"), L("голос телевизора (сразу)", "голос телевізора (одразу)"), L("голос Gemini (медленнее)", "голос Gemini (повільніше)")), prefs.getInt("ai_voice", 1).coerceIn(0, 2), w) { k -> prefs.edit().putInt("ai_voice", k).apply() }
+                "mic" -> choose(L("Микрофон пульта в приложениях", "Мікрофон пульта в застосунках"), listOf(L("ввод в поиск или ИИ", "введення в пошук або ШІ"), L("выкл", "вимк")), if (micEverywhere()) 0 else 1, w) { k -> prefs.edit().putInt("mic_global", 1 - k).apply(); applyMicSetup() }
+                "theme" -> dlg.menu(L("Тема приложений", "Тема застосунків"), listOf(L("светлая", "світла"), L("тёмная", "темна")).mapIndexed { i, t -> (if (i == prefs.getInt("sys_night", 0)) tick else "     ") + t }, prefs.getInt("sys_night", 0)) { k -> if (k != prefs.getInt("sys_night", 0)) setSystemTheme(k == 1) { openSettings(w) } else ui.postDelayed({ openSettings(w) }, 250) }
+                "setup" -> { dlg.close(); startActivity(Intent(this, SetupActivity::class.java)) }
+                "stock" -> dlg.menu(L("Перейти на старый лаунчер?", "Перейти на старий лаунчер?"), listOf(L("Да: Glass выключится полностью", "Так: Glass вимкнеться повністю"), L("Нет", "Ні"))) { c ->
                     if (c == 0) { toast(L("Вернуться: открой Glass в списке приложений старого лаунчера", "Повернутися: відкрий Glass у списку застосунків старого лаунчера")); LauncherMode.toStock(this) { toast(L("Старый лаунчер не найден", "Старий лаунчер не знайдено")) } } }
-                19 -> { dlg.close(); startActivity(Intent(this, TaskActivity::class.java)) }
-                20 -> { val codes = listOf("auto", "ru", "uk", "en"); dlg.menu(L("Язык речи", "Мова мовлення"), codes.map { speechLangName(it) }, codes.indexOf(prefs.getString("speech_lang", "auto"))) { k -> prefs.edit().putString("speech_lang", codes[k]).apply(); ui.postDelayed({ openSettings(20) }, 250) } }
-                21 -> openVoices()
-                22 -> checkUpdatesNow()
-                23 -> openKeyboards()
-                25 -> openRemoteMenu()
-                24 -> choose(L("Автообновление", "Автооновлення"), listOf(L("вкл: раз в день проверять и предлагать новую версию", "увімк: раз на день перевіряти і пропонувати нову версію"), L("выкл: только вручную («Обновления»)", "вимк: лише вручну («Оновлення»)")), if (prefs.getBoolean("upd_auto", true)) 0 else 1, w) { k -> prefs.edit().putBoolean("upd_auto", k == 0).apply() }
-                16 -> dlg.input(L("Ключ Groq (console.groq.com → API Keys)", "Ключ Groq (console.groq.com → API Keys)"), "gsk_…", prefs.getString("groq_key", "") ?: "", "OK", L("Отмена", "Скасувати"), uri = true) {
-                    prefs.edit().putString("groq_key", it.trim()).apply(); ui.post { openSettings(16) }
+                "tasks" -> { dlg.close(); startActivity(Intent(this, TaskActivity::class.java)) }
+                "speech" -> { val codes = listOf("auto", "ru", "uk", "en"); val cur = codes.indexOf(prefs.getString("speech_lang", "auto")).coerceAtLeast(0)
+                    choose(L("Язык речи", "Мова мовлення"), codes.map { speechLangName(it) }, cur, w) { k -> prefs.edit().putString("speech_lang", codes[k]).apply() } }
+                "voice" -> openVoices()
+                "watch" -> choose(L("ИИ во время просмотра", "ШІ під час перегляду"), listOf(L("спросил — окно закрылось, видео идёт, ответ пузырём и голосом", "спитав — вікно закрилось, відео йде, відповідь бульбашкою і голосом"), L("окно остаётся открытым до ответа", "вікно лишається відкритим до відповіді")), if (prefs.getBoolean("ai_watch", true)) 0 else 1, w) { k -> prefs.edit().putBoolean("ai_watch", k == 0).apply() }
+                "upd" -> checkUpdatesNow()
+                "kbd" -> openKeyboards()
+                "phone" -> openRemoteMenu()
+                "upd_auto" -> choose(L("Автообновление", "Автооновлення"), listOf(L("вкл: раз в день проверять и предлагать новую версию", "увімк: раз на день перевіряти і пропонувати нову версію"), L("выкл: только вручную («Обновления»)", "вимк: лише вручну («Оновлення»)")), if (prefs.getBoolean("upd_auto", true)) 0 else 1, w) { k -> prefs.edit().putBoolean("upd_auto", k == 0).apply() }
+                "groq" -> dlg.input(L("Ключ Groq (console.groq.com → API Keys)", "Ключ Groq (console.groq.com → API Keys)"), "gsk_…", prefs.getString("groq_key", "") ?: "", "OK", L("Отмена", "Скасувати"), uri = true) {
+                    prefs.edit().putString("groq_key", it.trim()).apply(); ui.post { openSettings(w) }
                 }
-                14 -> dlg.input(L("Свой плейлист M3U (ссылка)", "Свій плейлист M3U (посилання)"), "https://…/playlist.m3u", prefs.getString("ch_url", "") ?: "", "OK", L("Отмена", "Скасувати"), uri = true) {
+                "m3u" -> dlg.input(L("Свой плейлист M3U (ссылка)", "Свій плейлист M3U (посилання)"), "https://…/playlist.m3u", prefs.getString("ch_url", "") ?: "", "OK", L("Отмена", "Скасувати"), uri = true) {
                     prefs.edit().putString("ch_url", it.trim()).putLong("ch_t", 0).apply()
                     toast(if (it.isBlank()) L("Свой плейлист убран", "Свій плейлист прибрано") else L("Плейлист сохранён, каналы перепроверятся при открытии", "Плейлист збережено, канали перевіряться під час відкриття"))
                 }
@@ -1026,6 +1035,7 @@ class MainActivity : Activity() {
             updOpen = null; prefs.edit().putInt("upd_seen", r.code).apply(); if (k == 0) runUpdate(r) }
     }
     private fun runUpdate(r: Updater.Rel) {
+        prefs.edit().putLong("upd_self", System.currentTimeMillis()).apply()
         toast(L("Скачиваю обновление…", "Завантажую оновлення…"))
         var shown = 0
         thread {
@@ -1215,6 +1225,10 @@ class BootReceiver : BroadcastReceiver() {
             try { app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) } catch (e: Exception) { }
         }
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            // only an update started from Glass itself (the user was in Glass); an update in the background must not pull them out of a film
+            val p = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
+            if (System.currentTimeMillis() - p.getLong("upd_self", 0) > 15 * 60_000L) { pending.finish(); return }
+            p.edit().remove("upd_self").apply()
             // after an update the CVTE firmware switches to the TV input ("Нет сигнала"): come back on screen
             h.postDelayed(open, 1500); h.postDelayed({ open.run(); pending.finish() }, 4000); return
         }

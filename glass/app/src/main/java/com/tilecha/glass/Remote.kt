@@ -65,15 +65,43 @@ object Remote {
     }
 
     // ---------- crypto: base64url(iv 12 bytes + AES-GCM ciphertext) ----------
-    private fun seal(key: ByteArray, o: JSONObject): String {
+    // The plaintext is JSON, or raw-deflated JSON for big messages (an SDP): the relay takes at most 4 KB per message.
+    private fun encrypt(key: ByteArray, plain: ByteArray): ByteArray {
         val iv = ByteArray(12).also { rnd.nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-        return Base64.encodeToString(iv + c.doFinal(o.toString().toByteArray()), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return iv + c.doFinal(plain)
+    }
+    private fun decrypt(key: ByteArray, b: ByteArray): ByteArray? = try {
+        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, b, 0, 12))
+        c.doFinal(b, 12, b.size - 12)
+    } catch (e: Exception) { null }
+    private fun seal(key: ByteArray, o: JSONObject): String {
+        var plain = o.toString().toByteArray()
+        if (plain.size > 1200) {
+            val d = java.util.zip.Deflater(9, true); d.setInput(plain); d.finish()
+            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(4096); while (!d.finished()) out.write(buf, 0, d.deflate(buf)); d.end()
+            plain = out.toByteArray()
+        }
+        return Base64.encodeToString(encrypt(key, plain), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
     private fun open(key: ByteArray, s: String): JSONObject? = try {
-        val b = Base64.decode(s.trim(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, b, 0, 12))
-        JSONObject(String(c.doFinal(b, 12, b.size - 12)))
+        var p = decrypt(key, Base64.decode(s.trim(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))!!
+        if (p.isNotEmpty() && p[0] != '{'.code.toByte()) {
+            val inf = java.util.zip.Inflater(true); inf.setInput(p)
+            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+            while (!inf.finished()) { val n = inf.inflate(buf); if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break; out.write(buf, 0, n); if (out.size() > 200_000) break }
+            inf.end(); p = out.toByteArray()
+        }
+        JSONObject(String(p))
+    } catch (e: Exception) { null }
+    /** A file sent with a message (voice from the phone): encrypted bytes, max 4 MB. */
+    private fun attachment(key: ByteArray, url: String): ByteArray? = try {
+        if (!url.startsWith(RELAY + "file/")) null else {
+            val c = URL(url).openConnection() as HttpURLConnection; c.connectTimeout = 10000; c.readTimeout = 20000
+            val b = c.inputStream.use { inp -> val o = java.io.ByteArrayOutputStream(); val buf = ByteArray(16384); var n = 0
+                while (true) { val r = inp.read(buf); if (r < 0) break; o.write(buf, 0, r); n += r; if (n > 4_000_000) break }; o.toByteArray() }
+            decrypt(key, b)
+        }
     } catch (e: Exception) { null }
 
     fun start(ctx: Context) {
@@ -97,6 +125,7 @@ object Remote {
                             val id = m.optString("id"); val ts = m.optLong("ts")
                             if (id.isEmpty() || Math.abs(System.currentTimeMillis() - ts) > 120_000 || !synchronized(seen) { seen.add(id) }) continue
                             synchronized(seen) { while (seen.size > 200) seen.remove(seen.first()) }
+                            ev.optJSONObject("attachment")?.optString("url")?.takeIf { it.isNotEmpty() }?.let { m.put("_att", it) }
                             thread { handle(app, topic, key, m) }
                         }
                     }
@@ -118,12 +147,58 @@ object Remote {
         } catch (e: Exception) { android.util.Log.i("Glass", "remote reply: ${e.message}") }
     }
 
+    /** Speech-like sound: loud enough and not one steady tone (a beep or hum has almost the same level in every 20 ms). */
+    private fun speechIn(wav: ByteArray): Boolean {
+        if (wav.size < 44 + 16000) return false
+        val n = (wav.size - 44) / 2; val win = 320; val levels = ArrayList<Double>()
+        var i = 0
+        while (i + win <= n) { var e = 0.0; for (j in 0 until win) { val o = 44 + (i + j) * 2; val v = ((wav[o + 1].toInt() shl 8) or (wav[o].toInt() and 0xFF)).toShort().toDouble(); e += v * v }; levels += Math.sqrt(e / win); i += win }
+        if (levels.isEmpty()) return false
+        val sorted = levels.sorted(); val loud = sorted[(sorted.size * 0.9).toInt().coerceAtMost(sorted.size - 1)]; val quiet = sorted[(sorted.size * 0.2).toInt()]
+        if (!(loud > 300 && loud > quiet * 2.5)) return false
+        // a beep keeps the same pitch: in loud windows its zero-crossing rate hardly changes, in speech it jumps around
+        val zcr = ArrayList<Double>(); i = 0; var k = 0
+        while (i + win <= n) {
+            if (levels[k] >= loud * 0.5) { var z = 0; var prev = 0
+                for (j in 0 until win) { val o = 44 + (i + j) * 2; val v = ((wav[o + 1].toInt() shl 8) or (wav[o].toInt() and 0xFF)).toShort().toInt(); if ((v >= 0) != (prev >= 0)) z++; prev = v }
+                zcr += z.toDouble() }
+            i += win; k++
+        }
+        if (zcr.size < 5) return true
+        val mean = zcr.average(); val sd = Math.sqrt(zcr.sumOf { (it - mean) * (it - mean) } / zcr.size)
+        return mean > 0 && sd / mean > 0.12
+    }
+
     private fun handle(ctx: Context, topic: String, key: ByteArray, m: JSONObject) {
         val id = m.optString("id")
         val tools = AgentTools(ctx) { true }
         val out: JSONObject = try {
             when (m.optString("cmd")) {
                 "ping" -> JSONObject().put("name", tvName(ctx)).put("app", GlassAccess.inst?.foreground() ?: "").put("ver", Updater.current(ctx))
+                    .put("screen_off", Power.softOff).put("cast", true).put("power", true).put("voice", true)
+                "power" -> JSONObject().put("result", when (m.optString("state")) { "off" -> Power.off(ctx); "on" -> Power.on(ctx); "standby" -> Power.standby(ctx); else -> if (Power.softOff) "off" else "on" }).put("screen_off", Power.softOff)
+                "voice" -> {
+                    // the phone recorded 16 kHz WAV and sent it encrypted as a file; transcribe here (the keys live on the TV)
+                    val wav = m.optString("_att").takeIf { it.isNotEmpty() }?.let { attachment(key, it) } ?: return reply(topic, key, id, JSONObject().put("error", "no audio"))
+                    val p = AiSession.prefs(); val k = p.getString("gemini_key", "")?.trim().orEmpty()
+                    // no name hints here: with them a noise or a beep came out as "SmartTube" and was obeyed; the phone mic is clear enough without
+                    val heard = if (!speechIn(wav)) "" else try { Gemini.transcribe(p, k, wav, "") } catch (e: Exception) { "" }.trim()
+                    if (heard.isEmpty()) JSONObject().put("heard", "").put("error", AiSession.L("Не расслышал", "Не розчув"))
+                    else if (m.optString("mode") == "type") tools.call("type_text", JSONObject().put("text", heard).put("submit", m.optBoolean("submit"))).put("heard", heard)
+                    else {
+                        val lock = Object(); var ans: String? = null
+                        ui.post { AiSession.ask(heard.take(500), null) { a -> synchronized(lock) { ans = a; lock.notifyAll() } } }
+                        synchronized(lock) { val until = System.currentTimeMillis() + 240_000; while (ans == null && System.currentTimeMillis() < until) lock.wait(5000) }
+                        JSONObject().put("heard", heard).put("answer", ans ?: "…")
+                    }
+                }
+                "cast" -> {
+                    val lock = Object(); var ans: String? = null; var done = false
+                    Cast.start(ctx, m.optString("sdp")) { a -> synchronized(lock) { ans = a; done = true; lock.notifyAll() } }
+                    synchronized(lock) { val until = System.currentTimeMillis() + 45_000; while (!done && System.currentTimeMillis() < until) lock.wait(1000) }
+                    if (ans != null) JSONObject().put("sdp", ans) else JSONObject().put("error", AiSession.L("Не удалось начать трансляцию: разреши запись экрана на телевизоре", "Не вдалося почати трансляцію: дозволь запис екрана на телевізорі"))
+                }
+                "cast_stop" -> { Cast.stop(); JSONObject().put("result", "stopped") }
                 "ask" -> {
                     // the same assistant as the remote's mic: it may open apps, play, change settings; the answer goes back
                     val lock = Object(); var ans: String? = null

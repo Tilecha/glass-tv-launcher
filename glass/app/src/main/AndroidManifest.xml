@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.CHANGE_CONFIGURATION" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- granted over adb: lets the launcher switch its mic service and speech recognizer on by itself -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -82,6 +84,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".TaskActivity" android:exported="false" android:theme="@style/Theme.Glass" />
+        <activity android:name=".CastActivity" android:exported="false" android:theme="@style/Theme.Glass.Overlay" android:excludeFromRecents="true" android:taskAffinity="com.tilecha.glass.cast" />
+        <service android:name=".CastService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <activity android:name=".RemotePairActivity" android:exported="false" android:theme="@style/Theme.Glass" />
             <activity android:name=".WallpaperActivity" android:exported="false" android:theme="@style/Theme.Glass" />
         <activity android:name=".SetupActivity" android:exported="false" android:theme="@style/Theme.Glass" />

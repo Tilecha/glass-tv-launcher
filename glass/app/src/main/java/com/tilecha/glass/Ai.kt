@@ -110,15 +110,21 @@ object Gemini {
             return c.inputStream.bufferedReader().readText()
         }
         val enc = java.net.URLEncoder.encode(q, "UTF-8")
-        for (u in listOfNotNull(if (news) "https://www.bing.com/news/search?format=rss&q=$enc" else null, "https://www.bing.com/search?format=rss&count=8&q=$enc")) try {
+        // spam guard: safe search on, adult/casino junk dropped, and a result must share a word with the query
+        val junk = Regex("porn|порно|xxx|\\bsex|секс|эротик|casino|казино|1win|pin-?up|onlyfans|escort|интим", RegexOption.IGNORE_CASE)
+        val stems = q.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 4 }.map { it.take(5) }
+        fun relevant(t: String) = !junk.containsMatchIn(t) && (stems.isEmpty() || stems.any { t.lowercase().contains(it) })
+        for (u in listOfNotNull(if (news) "https://www.bing.com/news/search?format=rss&adlt=strict&q=$enc" else null, "https://www.bing.com/search?format=rss&count=10&adlt=strict&q=$enc")) try {
             val x = fetch(u)
             val links = mutableListOf<String>()
             val items = Regex("<item>(.*?)</item>", RegexOption.DOT_MATCHES_ALL).findAll(x).map { it.groupValues[1] }.map { it2 ->
                 fun tag(n: String) = Regex("<$n>(.*?)</$n>", RegexOption.DOT_MATCHES_ALL).find(it2)?.groupValues?.get(1) ?: ""
                 val date = tag("pubDate").let { if (it.isNotEmpty()) " [$it]" else "" }
-                val link = clean(tag("link")); if (link.startsWith("http")) links += link
-                clean(tag("title")) + date + " (" + link + "): " + clean(tag("description"))
-            }.filter { it.length > 10 }.take(7).toList()
+                val link = clean(tag("link"))
+                val line = clean(tag("title")) + date + " (" + link + "): " + clean(tag("description"))
+                if (relevant(line) && link.startsWith("http")) links += link
+                line
+            }.filter { it.length > 10 && relevant(it) }.take(7).toList()
             if (items.isNotEmpty()) {
                 // snippets rarely hold the actual numbers: add the text of the top pages (fetched in parallel)
                 val pages = links.take(3).map { l -> java.util.concurrent.Executors.newSingleThreadExecutor().let { ex -> val f = ex.submit<String> { pageText(l, q, 1400) }; ex.shutdown(); l to f } }
@@ -128,8 +134,8 @@ object Gemini {
             }
         } catch (e: Exception) { }
         try {
-            val h = fetch("https://html.duckduckgo.com/html/?q=$enc")
-            val sn = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(h).map { clean(it.groupValues[1]) }.take(7).toList()
+            val h = fetch("https://html.duckduckgo.com/html/?kp=1&q=$enc")
+            val sn = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(h).map { clean(it.groupValues[1]) }.filter { relevant(it) }.take(7).toList()
             if (sn.isNotEmpty()) return sn.joinToString("\n")
         } catch (e: Exception) { }
         return ""
@@ -179,6 +185,8 @@ object Gemini {
         Regex("(?iu)dimatorzok|amara\\.org|субтитры\\s+by\\s+\\S+|subtitles\\s+by\\s+\\S+"),
         Regex("(?iu)продолжение следует\\.*"), Regex("(?iu)(подписывайтесь|подпишись|ставьте лайк)[^.!?]*[.!?]?"),
         Regex("(?iu)^\\s*(спасибо за (просмотр|внимание)|дякую за перегляд|thank(s| you) for watching)[.!]*\\s*$"),
+        // the whole text is only one of these: what Whisper says for a hum, a beep or silence
+        Regex("(?iu)^\\s*(thank you|thanks|you|bye|okay|спасибо|дякую|угу|ага|м+)[.!]*\\s*$"),
     )
     fun dropJunk(s: String): String {
         var t = s

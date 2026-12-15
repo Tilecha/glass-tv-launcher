@@ -119,6 +119,11 @@ object AiSession {
         val id = job.incrementAndGet()
         stopVoice()
         val um = Msg(true, text ?: "🎤 …"); msgs += um
+        // asked over a film or an app: the overlay goes at once so watching goes on; the answer comes as a bubble and voice
+        if (done == null && panel != null && prefs().getBoolean("ai_watch", true) && fgPkg.let { it != null && it != app.packageName }) {
+            panel?.leave(); panel = null
+            GlassAccess.inst?.bubble(L("Думаю", "Думаю") + (if (text != null) ": " + text.take(120) else "…"), 0)
+        }
         while (msgs.size > 40) msgs.removeAt(0)
         setStatus(L("Думаю…", "Думаю…"))
         val p = prefs(); val k = key(); val hist = history.toList()
@@ -132,7 +137,7 @@ object AiSession {
                 heard = try { Gemini.transcribe(p, k, wav, tools.hints()) } catch (e: Exception) { null }
                 android.util.Log.i("GlassAI", "heard: $heard")
                 if (job.get() != id) return@thread
-                said.set(heard); ui.post { um.text = heard?.ifBlank { null } ?: "🎤"; refresh() }
+                said.set(heard); ui.post { um.text = heard?.ifBlank { null } ?: "🎤"; refresh(); if (panel == null && !heard.isNullOrBlank()) GlassAccess.inst?.bubble(L("Думаю: ", "Думаю: ") + heard.take(120), 0) }
                 if (heard != null && heard.isBlank()) { ui.post { if (job.get() == id) setStatus(L("Не расслышал. Нажми микрофон и скажи ещё раз.", "Не розчув. Натисни мікрофон і скажи ще раз.")) }; return@thread }
             }
             val res = runCatching {
@@ -146,7 +151,7 @@ object AiSession {
                     history += Gemini.Turn(true, said.get().orEmpty().ifBlank { "(голос)" }); history += Gemini.Turn(false, ans)
                     while (history.size > 24) history.removeAt(0)
                     msgs += Msg(false, ans); setStatus(null); done?.invoke(ans)
-                    if (panel == null) GlassAccess.inst?.bubble(ans, 7000)
+                    if (panel == null) GlassAccess.inst?.bubble(ans, (3000L + ans.length * 70L).coerceIn(6000L, 30000L))
                     say(ans, id)
                 }.onFailure { e ->
                     um.failed = true
@@ -161,7 +166,23 @@ object AiSession {
     private var track: android.media.AudioTrack? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private fun warmTts() { tts = TextToSpeech(app) { st -> ttsReady = st == TextToSpeech.SUCCESS } }
+    private fun warmTts() {
+        tts = TextToSpeech(app) { st -> ttsReady = st == TextToSpeech.SUCCESS }.also { t ->
+            // over a playing film: the film gets quieter while the answer is spoken (ducking), it does not stop
+            t.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            t.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(id: String?) { duck(true) }
+                override fun onDone(id: String?) { duck(false) }
+                @Deprecated("old API") override fun onError(id: String?) { duck(false) }
+            })
+        }
+    }
+    private var focusReq: android.media.AudioFocusRequest? = null
+    private fun duck(on: Boolean) {
+        val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (on) { val r = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT).build()).build(); focusReq = r; am.requestAudioFocus(r) }
+        else focusReq?.let { am.abandonAudioFocusRequest(it); focusReq = null }
+    }
     fun stopVoice() {
         try { track?.stop(); track?.release() } catch (e: Exception) { }
         track = null
@@ -220,7 +241,7 @@ class AssistActivity : Activity(), AiSession.Panel {
         val held = voice && GlassAccess.inst?.inHold() == true
         if (held && GlassAccess.inst?.holdField == true) { finish(); return }   // that press went to voice typing
         if (!held && voice && AiSession.panel == null && GlassAccess.inst?.micForField() == true) { finish(); return }
-        if (intent?.getStringExtra("fg") == null) AiSession.fgPkg = GlassAccess.inst?.lastPkg
+        if (intent?.getStringExtra("fg") == null) AiSession.fgPkg = GlassAccess.inst?.let { it.lastPkg ?: it.currentApp() }
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         val dm = resources.displayMetrics
         val s = maxOf(dm.widthPixels, dm.heightPixels) / 1920f
@@ -344,17 +365,30 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
         val fav = try { Channels.favList(ctx) } catch (e: Exception) { emptyList() }
         return (fav + ch).map { it.name }.distinct().joinToString(", ").take(5000)
     }
+    /** The assistant's own notes about apps that are installed now. */
+    private fun appTips(): String {
+        val all = try { JSONObject(AiSession.prefs().getString("app_tips", "{}")!!) } catch (e: Exception) { return "" }
+        val inst = apps().map { it.first }.toSet()
+        val sb = StringBuilder()
+        for (k in all.keys()) { if (k !in inst) continue; val arr = all.optJSONArray(k) ?: continue
+            sb.append("\n").append(label(k)).append(" (").append(k).append("): ").append((0 until arr.length()).joinToString("; ") { arr.getString(it) }) }
+        return if (sb.isEmpty()) "" else "\nYour notes about apps:" + sb.toString().take(3000)
+    }
+    private fun qualityPref(): String = AiSession.prefs().getString("ai_quality", "max").let { if (it.isNullOrBlank() || it == "max") "max (the highest available)" else it }
     fun system(fg: String?): String {
         val now = java.text.SimpleDateFormat("d MMMM yyyy, HH:mm, EEEE", java.util.Locale("ru")).format(java.util.Date())
         val screen = when (fg) { null, ctx.packageName -> "the launcher's home screen"; else -> "${label(fg)} ($fg)" }
         return "You are the voice assistant (Gemini) built into the Glass launcher on the user's Android TV in Ukraine. You are not Salute, Alice or Sber. Now: $now, Europe/Kyiv.\n" +
             "Your built-in knowledge is out of date. For anything that may have changed (news, events, people, prices, exchange rates, weather, sports, releases, versions, schedules, anything 'latest', 'new' or 'current') call web_search first and answer from its results (PAGE sections hold the text of the top pages, take exact figures from there; use read_page for another link if needed), checking dates against today. Never say you have no internet access or cannot find data before you have tried search and read_page.\n" +
             "You control this TV with functions. When the user asks to do something (open, launch, turn on/off, play, find, switch, volume, VPN, settings), do it with functions instead of explaining how. " +
-            "WATCHING (films, series, anime, streams): pick the app by the rules below, open_app, then app_search if has_search, otherwise its search button/field (click, type_text with submit), open the best matching title, and KEEP GOING until the video is actually playing: a title page, a season picker, an episode list, a voice-over/translation/player/server/quality chooser are NOT the end, press through them (click the play/watch/Смотреть button, the season, the episode, the first voice-over, quality 720p or the closest below). Check the screen after each step; stop only when the screen is a player (no lists, playback controls or an empty screen with time). Never reply before that, unless the title truly does not exist in the app. " +
+            "WATCHING (films, series, anime, streams): pick the app by the rules below, open_app, then app_search if has_search, otherwise its search button/field (click, type_text with submit), open the best matching title, and KEEP GOING until the video is actually playing: a title page, a season picker, an episode list, a voice-over/translation/player/server/quality chooser are NOT the end, press through them (click the play/watch/Смотреть button, the season, the episode, the first voice-over, in a quality chooser the quality from the QUALITY rule). Check the screen after each step; stop only when the screen is a player (no lists, playback controls or an empty screen with time). Never reply before that, unless the title truly does not exist in the app. " +
             "Seasons: in many apps (Anixart and other anime apps especially) every season or part is a SEPARATE title with its own name. Use your knowledge of the franchise to find which title is the asked season (e.g. Наруто season 2 = «Наруто: Ураганные хроники» / Naruto Shippuden; Атака титанов season 4 = «Атака титанов: Финал»; Ван-Пис is one long title) and search that title; if unsure, open the franchise's titles in the search results and compare by year and episode count. In apps with one page per series (HDrezka, Netflix...), choose the season in its season tab/list/dropdown, then the episode. In HDrezka-like apps the season list depends on the chosen voice-over (озвучка / перевод): if the wanted season is missing, open the voice-over list and pick another one (try the big ones first: LostFilm, HDrezka Studio, Кубик в Кубе, NewStudio, Пифагор, Дубляж, Оригинал), then open the season list again; repeat until the season is there. Clicking a dropdown (e.g. \"Сезон 9\") opens its list, then click the wanted item in it. " +
             "Episode lists: find the episode by its text (\"Серия 5\" / \"5 серия\" / \"Эпизод 5\" / just 5); if not visible, scroll with key down/right and look again. " +
             "Continue watching: when the user names a series/anime without an episode (or says продолжи / дальше / следующую), play the episode that is next in the queue: if the app shows where the user stopped (Продолжить, a watched mark, a progress bar, История), use that; otherwise take the watch log below and play the episode after the last one logged (same season), or episode 1 if it is not in the log. Say which season and episode you started. " +
             "After a film/episode starts playing, call remember_watch with the title as the user knows it, the app label, season, episode and the voice-over you chose. Voice-over: if the user names one (\"в LostFilm\", \"с озвучкой Кубик в Кубе\", \"в оригинале\"), use it and remember it: from then on it is the main one for that title (and the default for new titles in that app); otherwise, for a title in the watch log use the same voice-over again; for a new title in an app use the voice-over most used in that app in the log; only if neither fits take the first one that has the needed season. " +
+            "APPS: everything works in ANY installed app (the user may add Netflix, Prime Video, Disney+, Megogo, Sweet.tv, Kyivstar TV, Kinopoisk, Okko, Apple TV, Max, Plex, Kodi, music, sport, news apps...), not only the ones named here. Common patterns: a profile picker on start (\"Кто смотрит?\", \"Who's watching?\"): pick the profile the user named, else the first one that is not Kids/Дети. Search: an icon or item Поиск/Search (often in a left menu); if the app opens its own on-screen keyboard instead of a text field, click its letters one by one or use the field when one appears. Series pages: a season dropdown or tabs (Сезон 2 / Season 2), then the episode list. Voice-over or language in apps like Netflix is the audio track: in the player open «Аудио и субтитры» / «Audio & Subtitles» / the speech-bubble icon and choose the language or dub there; subtitles in the same menu. Many paid services pick the quality by themselves and have no quality menu: then skip the quality step. Music apps: search, then the song/artist/playlist, then play. File players (VLC...): browse folders, then the file. For an app you have not used before: read the screen, find search and menus like a person would; when you learn something about an app that is not obvious (where search is, how seasons/voice-over/quality are switched, which profile, what to press to start), call remember_app_tip so next time you go straight there. Your notes about apps are below; trust them. " +
+            "QUALITY: wanted quality = " + qualityPref() + ". In a quality chooser before playing pick it (max = the highest resolution listed, e.g. 2160p > 1080p > 720p; Авто/Auto is not max). After an episode or film starts, if its player has a quality setting (a gear/settings icon, «Качество», «Quality», «Настройки» → «Качество»), set it to the wanted quality there too, then make sure the video plays again and the player controls are closed. If the user asks for another quality now (\"поставь 720\", \"качество получше/похуже\", \"максимальное\"), open that menu in the playing video and change it; if they say it as a lasting wish (\"всегда ставь 720\", \"по умолчанию максимальное\"), also call set_quality_preference. " +
+            "SEEKING: for \"перемотай на 10 минут вперёд\", \"назад на 30 секунд\", \"на 1:20:00\", \"в начало\", \"пропусти опенинг\" (= +90 s) call seek (it needs the player controls with the time bar on screen: if it says no seek bar, press key down once (never ok: it pauses) and call seek again; as a last resort key right/left usually jump 10 s each). " +
             "Prefer click by text over arrow keys; use arrows only when click fails. Buttons without text are listed as icon <name> (e.g. icon search IB = search): click them by that text. Streaming apps like Twitch are web apps: their screen still lists texts, search through their search icon. YouTube is for clips, music, trailers, bloggers. " +
             "Be quick: click and key already return the new screen, do not call screen right after them; do not explain steps, just do them; when the next 2-5 actions are clear from the screen (e.g. click the season, then the episode), send them together with do_steps (only actions on items you can see on the screen by their text; never a blind run of arrow keys). " +
             "CHECK BEFORE PLAYING: on the details page, before pressing play, make sure its title (and year, if the user chose by year) is the one you picked; if it is another film (a recommendation, a different year), go back and pick again. After play starts, check the player or page still shows that title. " +
@@ -363,7 +397,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             "Opening an app is only the first step: if the user asked for something inside it (connect a VPN, find a film, turn a setting on), keep going with screen and click until it is actually done, and only then reply. If a system dialog asks for permission for what the user requested, accept it.\n" +
             "After an action reply with one short sentence. Otherwise answer briefly (1-3 sentences), plain text, no markdown or links, in the user's language (Russian, Ukrainian or English).\nLauncher settings you can change yourself: weather city (set_weather_city; it also sets the clock time zone), wallpaper (set_wallpaper). Never press the home key to go to the launcher: use open_app with package com.tilecha.glass or key home (it opens the launcher safely).\n" +
             "On screen now: $screen.\nInstalled apps (label: package): " + apps().joinToString("; ") { "${it.second}: ${it.first}" } +
-            mediaApps() + watchLog() + "\nLive TV channels that work now (favourites first): " + channelNames() + "\nUse tv_channel only when the request clearly names one of these channels (or says канал / телеканал / эфир). Anything else (a blogger, show, song, film, YouTube channel, unknown word) goes to youtube_play or the matching app, never to a random TV channel."
+            mediaApps() + watchLog() + appTips() + "\nLive TV channels that work now (favourites first): " + channelNames() + "\nUse tv_channel only when the request clearly names one of these channels (or says канал / телеканал / эфир). Anything else (a blogger, show, song, film, YouTube channel, unknown word) goes to youtube_play or the matching app, never to a random TV channel."
     }
 
     fun decls(): JSONArray {
@@ -396,6 +430,9 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             .put(f("app_theme", "Switch the system dark/light theme for all apps.", Triple("dark", "boolean", "true = dark, false = light")))
             .put(f("remember_watch", "Remember what was just started playing, so later you can continue the series where the user is.", s("title", "title as the user calls it"), s("app", "app label"), s("season", "season number or empty"), s("episode", "episode number or empty"), s("voice", "the voice-over / translation that was chosen, or empty"), req = listOf("title", "app")))
             .put(f("set_weather_city", "Change the launcher weather city (any city in the world). Also moves the clock to its time zone.", s("city", "city name, any language")))
+            .put(f("seek", "Rewind or fast-forward the video playing now: by seconds (seconds, negative = back) or to a time (to, like 1:20:00 or 45:30 or 0:00).", Triple("seconds", "integer", "relative jump in seconds, e.g. 600 or -30"), s("to", "absolute time h:mm:ss or m:ss"), req = emptyList()))
+            .put(f("set_quality_preference", "Remember the video quality to choose from now on (in every app).", s("quality", "max, 2160p, 1440p, 1080p, 720p, 480p or 360p")))
+            .put(f("remember_app_tip", "Save a short note about how an app works, for next time (e.g. 'search is the magnifier in the left menu', 'seasons: dropdown under the title', 'voice-over = Audio & Subtitles in the player').", s("package", "app package"), s("tip", "one short sentence")))
             .put(f("set_wallpaper", "Change the launcher wallpaper.", s("name", "one of: " + THEMES.joinToString(", ") { it.name })))
     }
 
@@ -458,6 +495,24 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 start(i); ok()
             }
             "remember_watch" -> rememberWatch(a)
+            "remember_app_tip" -> {
+                val pkg = a.optString("package").trim(); val tip = a.optString("tip").trim().take(200)
+                if (pkg.isEmpty() || tip.isEmpty()) return err("package and tip needed")
+                val p = AiSession.prefs(); val all = try { JSONObject(p.getString("app_tips", "{}")!!) } catch (e: Exception) { JSONObject() }
+                val arr = all.optJSONArray(pkg) ?: JSONArray()
+                val list = (0 until arr.length()).map { arr.getString(it) }.filter { !it.equals(tip, true) } + tip
+                all.put(pkg, JSONArray(list.takeLast(6))); p.edit().putString("app_tips", all.toString()).apply()
+                ok("noted")
+            }
+            "seek" -> {
+                leaveAndSettle()
+                val to = a.optString("to").trim().takeIf { it.isNotEmpty() }?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { acc, v -> acc * 60 + v }
+                val rel = if (a.has("seconds")) a.optInt("seconds") else null
+                if (to == null && rel == null) return err("give seconds or to")
+                val r = GlassAccess.inst?.seek(rel, to) ?: return err("screen reader service is off")
+                (if (r.startsWith("moved") || r == "already there") ok(r) else err(r)).put("screen", GlassAccess.inst?.dump() ?: "")
+            }
+            "set_quality_preference" -> { val q = a.optString("quality").trim().lowercase().ifEmpty { "max" }; AiSession.prefs().edit().putString("ai_quality", q).apply(); ok("quality preference: $q") }
             "set_weather_city" -> setCity(a.optString("city"))
             "set_wallpaper" -> {
                 val n = a.optString("name").trim()
@@ -636,6 +691,8 @@ class GlassAccess : AccessibilityService() {
     override fun onServiceConnected() {
         inst = this; AiSession.init(this)
         if (!watching) { watching = true; Shell.watchMicKey(applicationContext) { down -> ui.post { inst?.let { if (down) it.micDown() else it.micUp() } } } }
+        // phone control must answer even when the launcher screen was never opened (after an update, a reboot into an app)
+        try { if (getSystemService(android.os.UserManager::class.java).isUserUnlocked) Remote.start(applicationContext) } catch (e: Exception) { }
     }
     override fun onDestroy() { if (inst === this) inst = null; hideBubble(); super.onDestroy() }
     override fun onInterrupt() {}
@@ -662,6 +719,8 @@ class GlassAccess : AccessibilityService() {
     }
 
     override fun onKeyEvent(e: KeyEvent): Boolean {
+        // screen switched off from the phone: any remote key turns it back on (and does nothing else)
+        if (Power.softOff) { if (e.action == KeyEvent.ACTION_UP) kotlin.concurrent.thread { Power.on(this) }; return true }
         if (e.keyCode != KeyEvent.KEYCODE_VOICE_ASSIST && e.keyCode != KeyEvent.KEYCODE_ASSIST) return false
         // on TVs where the mic key reaches apps: hold-to-talk from here (the kernel watcher may report the same press)
         val now = System.currentTimeMillis()
@@ -709,7 +768,7 @@ class GlassAccess : AccessibilityService() {
         if (f != null) { holdField = true; dictRec.holdMode = true; dictate(f); return }
         holdField = false
         AiSession.holdStart()
-        startActivity(Intent(this, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("fg", lastPkg))
+        startActivity(Intent(this, AssistActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("fg", lastPkg ?: currentApp()))
     }
     private fun micUp() {
         val now = System.currentTimeMillis()
@@ -804,8 +863,10 @@ class GlassAccess : AccessibilityService() {
         } catch (e: Exception) { done(null) }
     }
 
+    /** Package of the app window on screen (not ours), read from the windows: lastPkg is empty right after a restart. */
+    fun currentApp(): String? = try { appRoots().firstOrNull()?.packageName?.toString()?.takeIf { it != packageName } } catch (e: Exception) { null }
     /** The app on screen now, by name (for the phone remote). */
-    fun foreground(): String = (lastPkg ?: "").let { p -> try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p, 0)).toString() } catch (e: Exception) { p } }
+    fun foreground(): String = (lastPkg ?: currentApp() ?: "").let { p -> try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p, 0)).toString() } catch (e: Exception) { p } }
 
     fun keyboardShown() = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (e: Exception) { false }
     /** All visible text under a node, joined (a card: title, episodes, rating). */
@@ -828,6 +889,64 @@ class GlassAccess : AccessibilityService() {
         val r = ws.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
             .sortedByDescending { it.layer }.mapNotNull { it.root }.filter { it.packageName != packageName }
         return r.ifEmpty { listOfNotNull(rootInActiveWindow) }
+    }
+
+    /** A tap (x2 == null) or a swipe on the real screen, from the phone's picture of it. */
+    fun gesture(x1: Float, y1: Float, x2: Float?, y2: Float?, ms: Long) {
+        val path = android.graphics.Path().apply { moveTo(x1, y1); lineTo(x2 ?: x1, y2 ?: y1) }
+        val g = android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, ms.coerceAtLeast(1))).build()
+        ui.post { try { dispatchGesture(g, null, null) } catch (e: Exception) { } }
+    }
+
+    /** Presses a button of a system dialog (any window type) by one of its labels. */
+    fun clickSystem(labels: List<String>): Boolean {
+        val roots = (try { windows.mapNotNull { it.root } } catch (e: Exception) { emptyList() }) + listOfNotNull(rootInActiveWindow)
+        for (r in roots) for (l in labels) {
+            val n = r.findAccessibilityNodeInfosByText(l).firstOrNull { it.isClickable && (it.text?.toString() ?: "").trim().equals(l, true) } ?: continue
+            if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        }
+        return false
+    }
+
+    /** Player seek bar (SeekBar / ExoPlayer DefaultTimeBar): moves by [rel] seconds or to [abs] seconds. */
+    fun seek(rel: Int?, abs: Int?): String {
+        val roots = appRoots(); if (roots.isEmpty()) return "no window"
+        var bar: AccessibilityNodeInfo? = null
+        val times = mutableListOf<Int>()
+        val tre = Regex("(?<!\\d)(\\d{1,2}):(\\d{2})(?::(\\d{2}))?(?!\\d)")
+        fun walk(x: AccessibilityNodeInfo?) {
+            if (x == null || !x.isVisibleToUser) return
+            val cls = x.className?.toString().orEmpty()
+            if (bar == null && (x.rangeInfo != null || "SeekBar" in cls || "TimeBar" in cls)) bar = x
+            (x.text ?: x.contentDescription)?.toString()?.let { s -> tre.findAll(s).forEach { m ->
+                val (a, b, c) = m.destructured; times += if (c.isNotEmpty()) a.toInt() * 3600 + b.toInt() * 60 + c.toInt() else a.toInt() * 60 + b.toInt() } }
+            for (i in 0 until x.childCount) walk(x.getChild(i))
+        }
+        roots.forEach { walk(it) }
+        val b = bar ?: return "no seek bar on screen"
+        val dur = times.maxOrNull() ?: 0
+        val ri = b.rangeInfo
+        val setP = b.actionList.any { it.id == android.R.id.accessibilityActionSetProgress }
+        if (ri != null && setP && ri.max > ri.min) {
+            val span = ri.max - ri.min
+            // units per second: milliseconds when the range matches the duration on screen, else scaled by that duration
+            val perSec = when { dur > 0 && kotlin.math.abs(span / 1000f - dur) <= maxOf(5f, dur * 0.05f) -> 1000f; dur > 0 -> span / dur; span > 10000 -> 1000f; else -> 0f }
+            if (perSec > 0f) {
+                val target = (if (abs != null) ri.min + abs * perSec else ri.current + (rel ?: 0) * perSec).coerceIn(ri.min, ri.max)
+                val ok = b.performAction(android.R.id.accessibilityActionSetProgress, android.os.Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, target) })
+                val at = ((target - ri.min) / perSec).toInt()
+                return if (ok) "moved to %d:%02d:%02d".format(at / 3600, at / 60 % 60, at % 60) + (if (dur > 0) " of %d:%02d:%02d".format(dur / 3600, dur / 60 % 60, dur % 60) else "") else "seek bar did not accept the position"
+            }
+        }
+        // no direct position: step with scroll actions (ExoPlayer's time bar moves 1/20 of the length per step)
+        val fwd = if (abs != null) { val cur = if (ri != null && dur > 0 && ri.max > ri.min) ((ri.current - ri.min) / (ri.max - ri.min) * dur).toInt() else 0; abs - cur } else rel ?: 0
+        val step = if (dur > 0) maxOf(dur / 20, 5) else 10
+        val n = (kotlin.math.abs(fwd) + step / 2) / step
+        if (n == 0) return "already there"
+        val act = if (fwd > 0) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        var done = 0
+        repeat(minOf(n, 40)) { if (b.performAction(act)) done++ }
+        return if (done > 0) "moved ${if (fwd > 0) "forward" else "back"} about ${done * step} s ($done steps of $step s)" else "seek bar does not accept seeking"
     }
 
     fun dump(): String {

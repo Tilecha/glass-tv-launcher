@@ -8,11 +8,12 @@ android {
     namespace = "com.tilecha.glass"
     compileSdk = 34
     defaultConfig {
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         applicationId = "com.tilecha.glass"
         minSdk = 24
         targetSdk = 30
-        versionCode = 73
-        versionName = "1.73"
+        versionCode = 79
+        versionName = "1.79"
     }
     // release key: app/keystore.properties (storeFile, storePassword, keyAlias, keyPassword), kept out of git;
     // without it the release build is signed with the debug key
@@ -48,4 +49,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.3.1")
     implementation("dev.mobile:dadb:1.2.9")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 }

@@ -60,6 +60,17 @@
   .tabs button { flex:1; border:0; background:transparent; color:var(--dim); padding:9px 4px; border-radius:999px; font:inherit; font-weight:600; cursor:pointer; }
   .tabs button.on { background:rgba(255,255,255,.16); color:var(--fg); box-shadow:inset 0 1px 0 rgba(255,255,255,.3); }
   .hide { display:none !important; }
+  .mic { flex:none; width:46px; height:46px; border-radius:50%; border:1px solid var(--rim); background:var(--glass); color:var(--fg); font-size:19px; cursor:pointer; box-shadow:inset 0 1px 0 rgba(255,255,255,.3); }
+  .mic.rec { background:#FF5A6E; border-color:#FF8A9A; animation:pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow:0 0 0 8px rgba(255,90,110,.25); } }
+  .screen { position:relative; width:100%; aspect-ratio:16/9; background:#000; border-radius:16px; overflow:hidden; border:1px solid var(--rim); touch-action:none; user-select:none; -webkit-user-select:none; }
+  .screen video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
+  .screen .ov { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:14px; text-align:center; padding:12px; pointer-events:none; }
+  .screen:fullscreen { border-radius:0; border:0; aspect-ratio:auto; width:100vw; height:100vh; }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .btns .chip { flex:1; text-align:center; }
+  .pw { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:12px; }
+  .pw button { border:1px solid var(--rim); background:var(--glass); color:var(--fg); border-radius:16px; padding:11px 6px; font:inherit; font-size:13px; font-weight:600; cursor:pointer; box-shadow:inset 0 1px 0 rgba(255,255,255,.3); }
   .top { display:flex; align-items:center; justify-content:space-between; }
   .lang { display:flex; gap:4px; background:rgba(0,0,0,.2); border:1px solid var(--rim); border-radius:999px; padding:3px; }
   .lang button { border:0; background:transparent; color:var(--dim); padding:6px 10px; border-radius:999px; font:inherit; font-size:12px; font-weight:700; cursor:pointer; }
@@ -87,16 +98,29 @@
   <p class="small hide" id="tgLink" style="text-align:center"><a href="https://t.me/glass_tv_remote_bot"><span id="tTg">Открыть в Telegram</span>: @glass_tv_remote_bot</a></p>
 
   <div id="ui" class="hide">
-    <div class="tabs"><button data-t="ai" class="on" id="tbAi">ИИ</button><button data-t="pad" id="tbPad">Пульт</button><button data-t="apps" id="tbApps">Приложения</button></div>
+    <div class="tabs"><button data-t="ai" class="on" id="tbAi">ИИ</button><button data-t="cast" id="tbCast">Экран</button><button data-t="pad" id="tbPad">Пульт</button><button data-t="apps" id="tbApps">Приложения</button></div>
 
     <section class="card" data-p="ai">
       <h2 id="tAsk">Попроси ИИ</h2>
       <div class="chat" id="chat"></div>
-      <div class="row"><input type="text" id="ask" placeholder="Включи следующую серию…" enterkeyhint="send"><button class="go" id="send">↑</button></div>
+      <div class="row"><button class="mic" id="askMic">🎤</button><input type="text" id="ask" placeholder="Включи следующую серию…" enterkeyhint="send"><button class="go" id="send">↑</button></div>
       <p class="small" id="tHint">Например: «включи Наруто», «поставь Мир HD», «сделай громче», «что идёт сейчас?»</p>
     </section>
 
+    <section class="card hide" data-p="cast">
+      <h2 id="tCast">Экран телевизора</h2>
+      <div class="screen" id="scr"><video id="vid" autoplay playsinline muted></video><div class="ov" id="scrOv">Нажми «Показать экран». Потом тапай и листай прямо по картинке.</div></div>
+      <div class="btns"><button class="chip" id="castGo">Показать экран</button><button class="chip" id="fs">⛶</button></div>
+      <p class="small" id="castInfo"></p>
+      <div class="keys2">
+        <button class="k" data-ckey="back">↩</button><button class="k" data-ckey="home">⌂</button><button class="k" data-ckey="play_pause">⏯</button><button class="k" data-ckey="ok">OK</button>
+        <button class="k" data-ckey="left">◀</button><button class="k" data-ckey="up">▲</button><button class="k" data-ckey="down">▼</button><button class="k" data-ckey="right">▶</button>
+      </div>
+    </section>
+
     <section class="card hide" data-p="pad">
+      <h2 id="tPower">Питание</h2>
+      <div class="pw"><button id="pwOff">Экран выкл</button><button id="pwOn">Экран вкл</button><button id="pwSleep">Сон</button></div>
       <h2 id="tPad">Пульт</h2>
       <div class="pad">
         <span class="k blank"></span><button class="k" data-key="up">▲</button><span class="k blank"></span>
@@ -107,7 +131,7 @@
         <button class="k" data-key="volume_down">−</button><button class="k" data-key="volume_up">+</button>
         <button class="k" data-key="mute">🔇</button><button class="k" data-key="play_pause">⏯</button>
       </div>
-      <div class="row" style="margin-top:14px"><input type="text" id="typeIn" placeholder="Текст в поле на экране" enterkeyhint="go"><button class="go" id="typeGo">⌨</button></div>
+      <div class="row" style="margin-top:14px"><button class="mic" id="typeMic">🎤</button><input type="text" id="typeIn" placeholder="Текст в поле на экране" enterkeyhint="go"><button class="go" id="typeGo">⌨</button></div>
     </section>
 
     <section class="card hide" data-p="apps">
@@ -131,13 +155,15 @@ const lang = localStorage.getItem("lang") || (sysLang === "uk" ? "uk" : ["ru", "
 document.documentElement.lang = lang;
 document.querySelectorAll("#lang button").forEach(b => { b.classList.toggle("on", b.dataset.l === lang); b.onclick = () => { localStorage.setItem("lang", b.dataset.l); location.reload(); }; });
 const T = {
-  uk: { tTg:"Відкрити в Telegram", sub:"Керування телевізором", tTv:"Телевізори", tEmpty:"Поки немає жодного телевізора.<br>На телевізорі: Налаштування лаунчера → «Керування з телефона» → «Показати QR-код».", scan:"Додати телевізор",
+  uk: { tbCast:"Екран", tCast:"Екран телевізора", scrOv:"Натисни «Показати екран». Потім тапай і гортай просто по картинці.", castGo:"Показати екран", tPower:"Живлення", pwOff:"Екран вимк", pwOn:"Екран увімк", pwSleep:"Сон",
+        castStop:"Зупинити", castWait:"Підключаюсь…", castFail:"Не вдалося показати екран", sleepQ:"Повний сон: після нього телевізор не буде на зв'язку, увімкнути можна лише пультом. Далі?", heard:"Почув: ", rec:"Говори… натисни ще раз, щоб надіслати", noMic:"Немає доступу до мікрофона", tTg:"Відкрити в Telegram", sub:"Керування телевізором", tTv:"Телевізори", tEmpty:"Поки немає жодного телевізора.<br>На телевізорі: Налаштування лаунчера → «Керування з телефона» → «Показати QR-код».", scan:"Додати телевізор",
         tbAi:"ШІ", tbPad:"Пульт", tbApps:"Застосунки", tAsk:"Попроси ШІ", tHint:"Наприклад: «увімкни Наруто», «зроби гучніше», «що зараз іде?»", tPad:"Пульт", tApps:"Застосунки", tAdd:"Додати телевізор", tDel:"Видалити вибраний",
         ask:"Увімкни наступну серію…", typeIn:"Текст у поле на екрані", online:"на зв'язку", now:"зараз: ", off:"не відповідає (увімкнений? є інтернет?)", wait:"Думаю…", added:"Телевізор додано", bad:"Це не QR-код Glass", delq:"Видалити цей телевізор з телефона?" },
-  en: { tTg:"Open in Telegram", sub:"TV control", tTv:"TVs", tEmpty:"No TVs yet.<br>On the TV: Launcher settings → «Phone control» → «Show QR code».", scan:"Add a TV",
+  en: { tbCast:"Screen", tCast:"TV screen", scrOv:"Tap «Show screen». Then tap and swipe right on the picture.", castGo:"Show screen", tPower:"Power", pwOff:"Screen off", pwOn:"Screen on", pwSleep:"Sleep",
+        castStop:"Stop", castWait:"Connecting…", castFail:"Could not show the screen", sleepQ:"Full sleep: the TV goes offline and only the remote can wake it. Continue?", heard:"Heard: ", rec:"Speak… tap again to send", noMic:"No microphone access", tTg:"Open in Telegram", sub:"TV control", tTv:"TVs", tEmpty:"No TVs yet.<br>On the TV: Launcher settings → «Phone control» → «Show QR code».", scan:"Add a TV",
         tbAi:"AI", tbPad:"Remote", tbApps:"Apps", tAsk:"Ask the AI", tHint:"E.g. «play Naruto», «louder», «what's on now?»", tPad:"Remote", tApps:"Apps", tAdd:"Add a TV", tDel:"Remove selected",
         ask:"Play the next episode…", typeIn:"Text into the field on screen", online:"online", now:"now: ", off:"no answer (is it on? online?)", wait:"Thinking…", added:"TV added", bad:"This is not a Glass QR code", delq:"Remove this TV from the phone?" },
-  ru: { online:"на связи", now:"сейчас: ", off:"не отвечает (включён? есть интернет?)", wait:"Думаю…", added:"Телевизор добавлен", bad:"Это не QR-код Glass", delq:"Удалить этот телевизор с телефона?" }
+  ru: { castStop:"Остановить", castWait:"Подключаюсь…", castFail:"Не удалось показать экран", sleepQ:"Полный сон: после него телевизор не будет на связи, включить можно только пультом. Дальше?", heard:"Услышал: ", rec:"Говори… нажми ещё раз, чтобы отправить", noMic:"Нет доступа к микрофону", online:"на связи", now:"сейчас: ", off:"не отвечает (включён? есть интернет?)", wait:"Думаю…", added:"Телевизор добавлен", bad:"Это не QR-код Glass", delq:"Удалить этот телевизор с телефона?" }
 };
 const t = Object.assign({}, T.ru, T[lang] || {});
 if (T[lang] && lang !== "ru") for (const [id, v] of Object.entries(T[lang])) { const el = document.getElementById(id); if (el) { if (el.tagName === "INPUT") el.placeholder = v; else el.innerHTML = v; } }
@@ -156,9 +182,13 @@ const b64u = { enc: b => btoa(String.fromCharCode(...new Uint8Array(b))).replace
                dec: s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0)) };
 const keys = {};
 async function keyOf(tv) { return keys[tv.t] || (keys[tv.t] = await crypto.subtle.importKey("raw", b64u.dec(tv.k), "AES-GCM", false, ["encrypt", "decrypt"])); }
-async function seal(tv, obj) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyOf(tv), new TextEncoder().encode(JSON.stringify(obj)));
-  const out = new Uint8Array(12 + ct.byteLength); out.set(iv); out.set(new Uint8Array(ct), 12); return b64u.enc(out); }
-async function open(tv, s) { try { const b = b64u.dec(s.trim()); const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, await keyOf(tv), b.slice(12)); return JSON.parse(new TextDecoder().decode(pt)); } catch (e) { return null; } }
+// big messages (a video offer) are raw-deflated before encryption: the relay takes at most 4 KB per message
+async function zip(bytes, back) { const s = back ? new DecompressionStream("deflate-raw") : new CompressionStream("deflate-raw"); const w = s.writable.getWriter(); w.write(bytes); w.close(); return new Uint8Array(await new Response(s.readable).arrayBuffer()); }
+async function encBytes(tv, plain) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyOf(tv), plain);
+  const out = new Uint8Array(12 + ct.byteLength); out.set(iv); out.set(new Uint8Array(ct), 12); return out; }
+async function seal(tv, obj) { let plain = new TextEncoder().encode(JSON.stringify(obj)); if (plain.length > 1200 && window.CompressionStream) plain = await zip(plain, false); return b64u.enc(await encBytes(tv, plain)); }
+async function open(tv, s) { try { const b = b64u.dec(s.trim()); let pt = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, await keyOf(tv), b.slice(12)));
+  if (pt[0] !== 123) pt = await zip(pt, true); return JSON.parse(new TextDecoder().decode(pt)); } catch (e) { return null; } }
 
 // ---------- transport ----------
 let tvs = [], cur = 0, es = null;
@@ -168,11 +198,13 @@ function listen(tv) {
   es = new EventSource(RELAY + tv.t + "/sse");
   es.onmessage = async ev => { const e = JSON.parse(ev.data); if (e.event !== "message") return; const m = await open(tv, e.message); if (!m || m.from !== "tv") return; const w = waiting[m.re]; if (w) { delete waiting[m.re]; w(m); } };
 }
-async function send(cmd, args = {}, timeout = 15000) {
+async function send(cmd, args = {}, timeout = 15000, file = null) {
   const tv = tvs[cur]; if (!tv) return null;
   const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const p = new Promise(res => { waiting[id] = res; setTimeout(() => { if (waiting[id]) { delete waiting[id]; res(null); } }, timeout); });
-  await fetch(RELAY + tv.t, { method: "POST", body: await seal(tv, Object.assign({ from: "app", id, ts: Date.now(), cmd }, args)) });
+  const msg = await seal(tv, Object.assign({ from: "app", id, ts: Date.now(), cmd }, args));
+  if (file) await fetch(RELAY + tv.t, { method: "PUT", body: await encBytes(tv, file), headers: { "X-Message": msg, "X-Filename": "v.bin" } });
+  else await fetch(RELAY + tv.t, { method: "POST", body: msg });
   return p;
 }
 
@@ -187,11 +219,12 @@ function renderTvs() {
 }
 async function select() {
   const tv = tvs[cur]; if (!tv) return;
-  listen(tv); $("status").textContent = "…"; $("apps").innerHTML = '<span class="small">…</span>'; appsLoaded = false;
+  castStop(); listen(tv); $("status").textContent = "…"; $("apps").innerHTML = '<span class="small">…</span>'; appsLoaded = false;
   await new Promise(r => setTimeout(r, 600));   // the subscription has to be open before the TV answers
   const r = await send("ping", {}, 8000);
   tv.ok = !!r; renderTvs();
-  $("status").textContent = r ? `${t.online} · ${t.now}${r.app || "—"}` : t.off;
+  $("status").textContent = r ? `${t.online} · ${t.now}${r.app || "—"}` + (r.screen_off ? " · " + (T[lang] && T[lang].pwOff || "экран выкл") : "") : t.off;
+  for (const id of ["tbCast", "pwOff"]) { const el = $(id); if (el) el.style.opacity = r && r.cast === undefined ? .4 : 1; }
 }
 function bubble(text, cls) { const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text; $("chat").appendChild(d); $("chat").scrollTop = 1e9; return d; }
 async function ask() {
@@ -214,6 +247,104 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("[data-p]").forEach(p => p.classList.toggle("hide", p.dataset.p !== b.dataset.t));
   if (b.dataset.t === "apps") loadApps();
 });
+
+// ---------- voice: 16 kHz mono WAV recorded here, recognised on the TV (the keys live there) ----------
+let rec = null;
+async function recStart(btn) {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)(); const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1); const chunks = [];
+    proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(proc); proc.connect(ctx.destination);
+    rec = { stream, ctx, proc, src, chunks, btn, timer: setTimeout(() => btn.click(), 30000) };
+    btn.classList.add("rec"); haptic(); return true;
+  } catch (e) { (tg ? tg.showAlert(t.noMic) : alert(t.noMic)); return false; }
+}
+function recStop() {
+  const r = rec; rec = null; if (!r) return null;
+  clearTimeout(r.timer); r.btn.classList.remove("rec");
+  try { r.proc.disconnect(); r.src.disconnect(); } catch (e) {} r.stream.getTracks().forEach(x => x.stop());
+  const rate = r.ctx.sampleRate; r.ctx.close();
+  let n = 0; r.chunks.forEach(c => n += c.length); const all = new Float32Array(n); let o = 0; r.chunks.forEach(c => { all.set(c, o); o += c.length; });
+  const ratio = rate / 16000, len = Math.floor(n / ratio), pcm = new Int16Array(len);
+  for (let i = 0; i < len; i++) { const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio)); let s = 0; for (let j = a; j < b; j++) s += all[j]; s /= Math.max(1, b - a); pcm[i] = Math.max(-1, Math.min(1, s)) * 32767; }
+  if (len < 16000 * 0.4) return null;
+  const wav = new Uint8Array(44 + len * 2), v = new DataView(wav.buffer);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) wav[off + i] = s.charCodeAt(i); };
+  str(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, len * 2, true);
+  new Uint8Array(wav.buffer, 44).set(new Uint8Array(pcm.buffer)); return wav;
+}
+$("askMic").onclick = async () => {
+  if (!rec) { if (await recStart($("askMic"))) $("ask").placeholder = t.rec; return; }
+  $("ask").placeholder = (T[lang] && T[lang].ask) || "Включи следующую серию…";
+  const wav = recStop(); if (!wav) return; haptic();
+  const me = bubble("🎤 …", "me"); const w = bubble(t.wait, "ai wait");
+  const r = await send("voice", { mode: "ask" }, 250000, wav);
+  if (r && r.heard) me.textContent = r.heard;
+  w.classList.remove("wait"); w.textContent = r ? (r.answer || r.error || "…") : t.off;
+};
+$("typeMic").onclick = async () => {
+  if (!rec) { if (await recStart($("typeMic"))) $("typeIn").placeholder = t.rec; return; }
+  $("typeIn").placeholder = (T[lang] && T[lang].typeIn) || "Текст в поле на экране";
+  const wav = recStop(); if (!wav) return; haptic();
+  const r = await send("voice", { mode: "type", submit: false }, 60000, wav);
+  $("typeIn").value = r && r.heard ? r.heard : ""; if (!r || r.error) $("typeIn").placeholder = r ? r.error : t.off;
+};
+
+// ---------- power ----------
+async function power(state) { haptic(); const r = await send("power", { state }, 10000); $("status").textContent = r ? (r.result || r.error) : t.off; }
+$("pwOff").onclick = () => power("off"); $("pwOn").onclick = () => power("on");
+$("pwSleep").onclick = () => { const go = ok => ok && power("standby"); tg && tg.showConfirm ? tg.showConfirm(t.sleepQ, go) : go(confirm(t.sleepQ)); };
+
+// ---------- the TV screen: WebRTC straight from the TV, touches go back over a data channel ----------
+let pc = null, dc = null, statTimer = null;
+function castStop() {
+  if (dc && dc.readyState === "open") try { dc.send(JSON.stringify({ t: "stop" })); } catch (e) {}
+  if (pc) { try { pc.close(); } catch (e) {} pc = null; dc = null; }
+  clearInterval(statTimer); $("vid").srcObject = null; $("scrOv").classList.remove("hide"); $("castGo").textContent = (T[lang] && T[lang].castGo) || "Показать экран"; $("castInfo").textContent = "";
+}
+async function castStart() {
+  castStop(); haptic();
+  $("castGo").textContent = t.castStop; $("castInfo").textContent = t.castWait;
+  const p = new RTCPeerConnection({ iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }] }); pc = p;
+  p.addTransceiver("video", { direction: "recvonly" });
+  dc = p.createDataChannel("ctl", { ordered: true });
+  p.ontrack = e => {
+    try { e.receiver.playoutDelayHint = 0; e.receiver.jitterBufferTarget = 0; } catch (x) {}   // play as soon as a frame is here
+    $("vid").srcObject = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]); $("scrOv").classList.add("hide");
+  };
+  p.onconnectionstatechange = () => { if (pc !== p) return; if (p.connectionState === "failed" || p.connectionState === "closed") { castStop(); $("castInfo").textContent = t.castFail; } };
+  await p.setLocalDescription(await p.createOffer());
+  await new Promise(res => { if (p.iceGatheringState === "complete") return res(); const tm = setTimeout(res, 2500); p.onicegatheringstatechange = () => { if (p.iceGatheringState === "complete") { clearTimeout(tm); res(); } }; });
+  if (pc !== p) return;
+  const r = await send("cast", { sdp: p.localDescription.sdp }, 50000);
+  if (pc !== p) return;
+  if (!r || !r.sdp) { castStop(); $("castInfo").textContent = r && r.error ? r.error : t.castFail; return; }
+  await p.setRemoteDescription({ type: "answer", sdp: r.sdp });
+  statTimer = setInterval(async () => {
+    if (!pc) return; const st = await pc.getStats(); st.forEach(s => { if (s.type === "inbound-rtp" && s.kind === "video") $("castInfo").textContent = `${s.frameWidth || "?"}×${s.frameHeight || "?"} · ${Math.round(s.framesPerSecond || 0)} fps`; });
+  }, 1000);
+}
+$("castGo").onclick = () => pc ? castStop() : castStart();
+$("fs").onclick = () => { const el = $("scr"); try { (el.requestFullscreen || el.webkitRequestFullscreen).call(el); screen.orientation && screen.orientation.lock && screen.orientation.lock("landscape").catch(() => {}); } catch (e) { const v = $("vid"); v.webkitEnterFullscreen && v.webkitEnterFullscreen(); } };
+function ctl(o) { if (dc && dc.readyState === "open") dc.send(JSON.stringify(o)); else send(o.t === "key" ? "key" : "ping", o.t === "key" ? { name: o.name } : {}); }
+document.querySelectorAll("[data-ckey]").forEach(b => b.onclick = () => { haptic(); ctl({ t: "key", name: b.dataset.ckey }); });
+// a point on the element -> a fraction of the TV picture (the video is letterboxed inside the box)
+function frac(ev) {
+  const v = $("vid"), r = v.getBoundingClientRect(), vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+  const sc = Math.min(r.width / vw, r.height / vh), w = vw * sc, h = vh * sc, ox = r.left + (r.width - w) / 2, oy = r.top + (r.height - h) / 2;
+  return { x: (ev.clientX - ox) / w, y: (ev.clientY - oy) / h };
+}
+let down = null;
+$("scr").addEventListener("pointerdown", e => { if (!pc) return; down = { p: frac(e), cx: e.clientX, cy: e.clientY, t: Date.now() }; e.preventDefault(); });
+$("scr").addEventListener("pointerup", e => {
+  if (!down) return; const d = down; down = null; const q = frac(e), ms = Date.now() - d.t;
+  if (Math.hypot(e.clientX - d.cx, e.clientY - d.cy) < 12) { haptic(); ctl({ t: "tap", x: d.p.x, y: d.p.y, long: ms > 600 }); }
+  else ctl({ t: "swipe", x1: d.p.x, y1: d.p.y, x2: q.x, y2: q.y, ms: Math.max(80, Math.min(ms, 1500)) });
+});
+$("scr").addEventListener("pointercancel", () => { down = null; });
 
 // ---------- pairing ----------
 function parsePair(text) {

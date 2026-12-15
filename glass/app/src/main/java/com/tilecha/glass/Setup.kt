@@ -73,6 +73,25 @@ object Installer {
     private fun protectedPkg(p: String) = p == "com.cvte.tv.launcher.space" || p.contains("launcher") || p == "com.android.systemui" ||
         p == "com.android.settings" || p.startsWith("com.cvte.tv.setting") || p.contains("tvservice") || p == "com.tilecha.glass"
 
+    /**
+     * Downloaded apps that were on the TV before Glass was installed (the seller's or the old owner's), with labels.
+     * Kept: Glass, the apps of our own list (they would only be downloaded again), the keyboard and voice in use, launchers.
+     */
+    fun oldApps(ctx: Context): List<Pair<String, String>> {
+        val pm = ctx.packageManager
+        val since = try { pm.getPackageInfo(ctx.packageName, 0).firstInstallTime } catch (e: Exception) { return emptyList() }
+        val cr = ctx.contentResolver
+        val keep = HashSet<String>(APPS.map { it.pkg })
+        listOf(android.provider.Settings.Secure.getString(cr, "default_input_method"), android.provider.Settings.Secure.getString(cr, "tts_default_synth"),
+            android.provider.Settings.Secure.getString(cr, "voice_recognition_service"))
+            .forEach { v -> v?.substringBefore('/')?.takeIf { it.isNotEmpty() }?.let { keep += it } }
+        return pm.getInstalledPackages(0).filter { pi ->
+            val ai = pi.applicationInfo ?: return@filter false
+            (ai.flags and (android.content.pm.ApplicationInfo.FLAG_SYSTEM or android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 &&
+                pi.packageName !in keep && !protectedPkg(pi.packageName) && pi.firstInstallTime < since
+        }.map { it.packageName to pm.getApplicationLabel(it.applicationInfo).toString() }.sortedBy { it.second }
+    }
+
     const val RESERVE = 300L shl 20   // keep this much free on /data
 
     private fun sh(ctx: Context, c: String) = Shell.run(ctx, c) ?: ""
@@ -256,6 +275,7 @@ object Installer {
     /** Optional parts besides the apps: key, Russian name, Ukrainian name. */
     val FEATURES = listOf(
         Triple("f:junk", "Отключить лишние системные программы", "Вимкнути зайві системні програми"),
+        Triple("f:old", "Удалить старые программы (только на новом телевизоре)", "Видалити старі програми (лише на новому телевізорі)"),
         Triple("f:sys", "Настройки системы: DNS без рекламы, время, анимации", "Налаштування системи: DNS без реклами, час, анімації"),
         Triple("f:boot", "Загрузочный экран Glass (CVTE)", "Завантажувальний екран Glass (CVTE)"),
         Triple("f:keys", "Ключи ИИ с флешки (keys.txt)", "Ключі ШІ з флешки (keys.txt)"),
@@ -301,6 +321,18 @@ object Installer {
             KeepOff.add(ctx, done.filter { "/" !in it })
             log(L("   отключено пакетов: $n", "   вимкнено пакетів: $n"))
         } else if (!adb) log(L("   пропущено: Android не даёт приложениям отключать системные программы", "   пропущено: Android не дає застосункам вимикати системні програми"))
+
+        // 2b. old apps: only on the first run on a TV, and only apps that were there before Glass came.
+        // A second run (Glass already set up) never removes anything: what the user installed since stays.
+        if ("f:old" in sel && !p.getBoolean("setup_done", false)) {
+            val old = oldApps(ctx)
+            if (old.isEmpty()) log(L("   старых программ нет", "   старих програм немає"))
+            else for ((pkg, name) in old) {
+                val ok = if (adb) sh(ctx, "pm uninstall --user 0 $pkg").contains("Success")
+                    else { ask(Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); !installed(ctx, pkg) }
+                log(if (ok) L("   удалено: $name", "   видалено: $name") else L("   оставлено: $name", "   залишено: $name"))
+            }
+        }
 
         // 3. system settings
         log(L("3/5 Настройки системы", "3/5 Налаштування системи"))
