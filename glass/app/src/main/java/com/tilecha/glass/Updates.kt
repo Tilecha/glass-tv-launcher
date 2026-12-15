@@ -85,17 +85,18 @@ object Updater {
     } catch (e: Exception) { 0 }
 
     /** The latest release, or null (no network, no release). Worker thread. */
+    /** Why the last check failed, in words (for the message). */
+    @Volatile var lastError: String? = null
     fun latest(): Rel? = try {
-        val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
-        c.connectTimeout = 8000; c.readTimeout = 8000; c.setRequestProperty("Accept", "application/vnd.github+json")
-        val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-        val tag = j.optString("tag_name")
+        lastError = null
+        // the release page redirect names the tag: no API call (the API allows 60 requests an hour per network)
+        val c = Net.open("https://github.com/$REPO/releases/latest", 10000, 10000)
+        val loc = c.getHeaderField("Location").orEmpty(); c.disconnect()
+        val tag = loc.substringAfter("/releases/tag/", "")
         val code = tag.substringAfterLast('.').filter { it.isDigit() }.toIntOrNull() ?: 0
-        val assets = j.optJSONArray("assets")
-        var url = ""
-        if (assets != null) for (i in 0 until assets.length()) assets.getJSONObject(i).let { if (it.optString("name").equals("Glass.apk", true)) url = it.optString("browser_download_url") }
-        if (code > 0 && url.isNotEmpty()) Rel(code, tag.removePrefix("v"), url, j.optString("body").take(600)) else null
-    } catch (e: Exception) { null }
+        if (code > 0) Rel(code, tag.removePrefix("v"), "https://github.com/$REPO/releases/download/$tag/Glass.apk", "")
+        else { lastError = "no release"; null }
+    } catch (e: Exception) { lastError = Net.explain(e); android.util.Log.i("Glass", "update check: $e"); null }
 
     /** Once a day: a newer release that was not announced yet. */
     fun checkDaily(ctx: Context): Rel? {
@@ -112,21 +113,15 @@ object Updater {
     fun install(ctx: Context, r: Rel, progress: (Int) -> Unit): String? {
         val f = File(ctx.cacheDir, "update.apk")
         try {
-            var u = URL(r.url); var c: HttpURLConnection
-            var hops = 0
-            while (true) {   // GitHub hands the file out through a redirect to its storage
-                c = u.openConnection() as HttpURLConnection
-                c.instanceFollowRedirects = false; c.connectTimeout = 10000; c.readTimeout = 20000
-                if (c.responseCode in 300..399 && hops++ < 5) { u = URL(u, c.getHeaderField("Location")); c.disconnect(); continue }
-                break
-            }
+            val c = Net.follow(r.url, 10000, 20000)   // GitHub hands the file out through a redirect to its storage
+            if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode}")
             val total = c.contentLengthLong
             c.inputStream.use { i -> f.outputStream().use { o ->
                 val buf = ByteArray(64 * 1024); var n: Int; var got = 0L; var last = -1
                 while (i.read(buf).also { n = it } > 0) { o.write(buf, 0, n); got += n
                     if (total > 0) { val pc = (got * 100 / total).toInt(); if (pc != last) { last = pc; progress(pc) } } }
             } }
-        } catch (e: Exception) { f.delete(); return e.message ?: "download" }
+        } catch (e: Exception) { f.delete(); return Net.explain(e) }
         // the file must really be a newer Glass signed like this one, or Android refuses it anyway; check before asking the user
         val info = ctx.packageManager.getPackageArchiveInfo(f.path, 0)
         if (info?.packageName != ctx.packageName) { f.delete(); return "not a Glass APK" }

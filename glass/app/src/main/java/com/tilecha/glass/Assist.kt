@@ -680,7 +680,7 @@ class GlassAccess : AccessibilityService() {
         @Volatile private var stock: Set<String>? = null
         fun stockLaunchers(ctx: Context): Set<String> = stock ?: ctx.packageManager.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).map { it.activityInfo.packageName }
-            .filter { it != ctx.packageName && !it.contains("settings") && !it.contains("provision") }.toSet().also { stock = it }
+            .filter { it != ctx.packageName && listOf("settings", "provision", "setup", "wizard", "fallback").none { w -> it.contains(w, true) } }.toSet().also { stock = it }
     }
     private val ui = Handler(Looper.getMainLooper())
     @Volatile var lastPkg: String? = null; private set

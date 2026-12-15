@@ -64,14 +64,20 @@ object Installer {
         "com.android.providers.calendar", "com.google.android.syncadapters.contacts", "com.google.android.partnersetup",
         "com.google.android.onetimeinitializer", "com.android.backupconfirm", "com.android.localtransport", "com.android.sharedstoragebackup",
         "com.android.wallpaperbackup", "com.android.hotspot2.osulogin", "com.android.companiondevicemanager", "com.android.dynsystem",
-        "com.android.cts.ctsshim", "com.android.cts.priv.ctsshim", "com.android.wallpaperpicker")
+        "com.android.cts.ctsshim", "com.android.cts.priv.ctsshim", "com.android.wallpaperpicker",
+        // Android TV / Google TV boxes
+        "com.google.android.play.games", "com.google.android.videos", "com.google.android.music", "com.google.android.tvrecommendations",
+        "com.google.android.apps.tv.dreamx", "com.google.android.backdrop")
     /** Google Play and its services: ~250 MB of RAM. Off on weak and medium TVs (Aurora Store installs apps instead). */
     val GOOGLE = listOf("com.google.android.gms", "com.android.vending", "com.google.android.gsf")
     private val COMPONENTS = listOf("com.cvte.tv.launcher.space/com.cvte.myou.update.DownLoadService",
         "com.mediatek.tv.service/com.mediatek.wwtv.tvrecommendation.RecommendationService")
     /** Never turned off, whatever a list says: the stock launcher is the way back if ours fails (disabling it once bricked a TV). */
     private fun protectedPkg(p: String) = p == "com.cvte.tv.launcher.space" || p.contains("launcher") || p == "com.android.systemui" ||
-        p == "com.android.settings" || p.startsWith("com.cvte.tv.setting") || p.contains("tvservice") || p == "com.tilecha.glass"
+        p == "com.android.settings" || p.startsWith("com.cvte.tv.setting") || p.contains("tvservice") || p == "com.tilecha.glass" ||
+        // never anything the remote, keyboard or TV inputs may depend on, on any brand
+        listOf("remote", "bluetooth", "inputmethod", "keyboard", "input", "tv.settings", "tvinput", "setupwraith", "hdmi", "cec", ".ime", "tv.service")
+            .any { p.contains(it, true) }
 
     /**
      * Downloaded apps that were on the TV before Glass was installed (the seller's or the old owner's), with labels.
@@ -97,6 +103,7 @@ object Installer {
         val until = System.currentTimeMillis() + ms
         while (true) {
             for (h in listOf("github.com", "f-droid.org")) try { java.net.InetAddress.getAllByName(h); return true } catch (e: Exception) { }
+            if (Net.resolve("github.com") != null) return true   // the box's DNS is broken but the internet works: Net goes around it
             if (System.currentTimeMillis() > until) return false
             Thread.sleep(3000)
         }
@@ -126,18 +133,8 @@ object Installer {
     fun installed(ctx: Context, pkg: String) = try { ctx.packageManager.getPackageInfo(pkg, 0); true } catch (e: Exception) { false }
 
     // ---------- where to get each app ----------
-    private fun http(url: String, follow: Boolean = true): HttpURLConnection {
-        var u = url
-        repeat(6) {
-            val c = URL(u).openConnection() as HttpURLConnection
-            c.connectTimeout = 12000; c.readTimeout = 20000; c.instanceFollowRedirects = false
-            c.setRequestProperty("User-Agent", "GlassSetup")
-            val code = c.responseCode
-            if (follow && code in 300..399) { u = URL(URL(u), c.getHeaderField("Location")).toString(); c.disconnect(); return@repeat }
-            return c
-        }
-        throw java.io.IOException("too many redirects")
-    }
+    // through Net: works on boxes whose DNS does not answer (DNS-over-HTTPS fallback)
+    private fun http(url: String, follow: Boolean = true): HttpURLConnection = if (follow) Net.follow(url) else Net.open(url)
     private fun text(url: String) = http(url).let { c -> c.inputStream.bufferedReader().use { it.readText() }.also { c.disconnect() } }
 
     private val ABIS = Build.SUPPORTED_ABIS.toList()
@@ -342,7 +339,23 @@ object Installer {
             p.edit().putStringSet("setup_off", done).apply()
             KeepOff.add(ctx, done.filter { "/" !in it })
             log(L("   отключено пакетов: $n", "   вимкнено пакетів: $n"))
-        } else if (!adb) log(L("   пропущено: Android не даёт приложениям отключать системные программы", "   пропущено: Android не дає застосункам вимикати системні програми"))
+        } else if (!adb && "f:junk" in sel) {
+            // without the debugging link Android lets only the user turn system apps off: each one's own screen, «Отключить»
+            val pm = ctx.packageManager
+            val left = (JUNK + if (profile < 2) GOOGLE else emptyList()).filterNot { protectedPkg(it) }
+                .filter { try { pm.getApplicationInfo(it, 0).enabled } catch (e: Exception) { false } }.take(15)
+            if (left.isEmpty()) log(L("   лишнего не найдено", "   зайвого не знайдено"))
+            else {
+                log(L("   Сейчас по очереди откроются экраны ${left.size} лишних программ: на каждом нажми «Отключить» (или «Остановить» + «Отключить»), потом «Назад».",
+                    "   Зараз по черзі відкриються екрани ${left.size} зайвих програм: на кожному натисни «Вимкнути», потім «Назад»."))
+                var n = 0
+                for (pkg in left) {
+                    ask(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    if (try { !pm.getApplicationInfo(pkg, 0).enabled } catch (e: Exception) { true }) n++
+                }
+                log(L("   отключено: $n из ${left.size}", "   вимкнено: $n з ${left.size}"))
+            }
+        }
 
         // 2b. old apps: only on the first run on a TV, and only apps that were there before Glass came.
         // A second run (Glass already set up) never removes anything: what the user installed since stays.
@@ -429,7 +442,7 @@ object Installer {
                 if (r == null) log("   ✓ ${a.name}") else { skipped.add(a.name); log("   ✗ ${a.name}: ${r.take(120)}") }
             } catch (e: Exception) {
                 if (pass == 0 && netError(e)) { netFail.add(a); log(L("   … ${a.name}: нет связи, повторю в конце", "   … ${a.name}: немає зв'язку, повторю наприкінці")) }
-                else { skipped.add(a.name); log("   ✗ ${a.name}: ${e.message?.take(120)}") }
+                else { skipped.add(a.name); log("   ✗ ${a.name}: ${Net.explain(e)}") }
             }
         }
         // the owner's own APKs from the stick, as they are
@@ -478,13 +491,27 @@ object Installer {
         dir.listFiles()?.forEach { it.delete() }
 
         if (!adb) {
-            // the two switches only the user can turn: Glass as the home screen, and its service for the remote's mic and the assistant
-            log(L("Сделай Glass главным экраном: выбери Glass в следующем окне.", "Зроби Glass головним екраном: обери Glass у наступному вікні."))
-            ask(homeIntent(ctx))
-            val acc = android.provider.Settings.Secure.getString(ctx.contentResolver, "enabled_accessibility_services") ?: ""
-            if ("$me/" !in acc) {
-                log(L("Включи «Glass» в «Спец. возможностях» (для микрофона пульта и ИИ), потом нажми «Назад».", "Увімкни «Glass» у «Спеціальних можливостях» (для мікрофона пульта і ШІ), потім натисни «Назад»."))
-                ask(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // the two switches only the user can turn: Glass as the home screen, and its service for the remote's mic and the assistant.
+            // Many TV boxes have no "home app" choice at all: there the service keeps Glass on screen (it sends the firmware's
+            // launcher back whenever it comes up by itself, also after a reboot), so it matters more than the home choice.
+            if (!isHome(ctx)) {
+                val hi = homeIntent(ctx)
+                if (hi != null) {
+                    log(L("Сделай Glass главным экраном: выбери Glass в следующем окне.", "Зроби Glass головним екраном: обери Glass у наступному вікні."))
+                    ask(hi)
+                }
+                if (!isHome(ctx)) log(L("   эта система не даёт сменить главный экран: Glass будет возвращаться сам (нужна его спец. возможность)", "   ця система не дає змінити головний екран: Glass повертатиметься сам (потрібна його спец. можливість)"))
+            }
+            if (!accessOn(ctx)) {
+                val ai = firstThatOpens(ctx, listOf(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                    Intent().setClassName("com.android.tv.settings", "com.android.tv.settings.system.AccessibilityActivity"),
+                    Intent().setClassName("com.android.tv.settings", "com.android.tv.settings.accessibility.AccessibilityActivity"),
+                    Intent().setClassName("com.android.settings", "com.android.settings.Settings\$AccessibilitySettingsActivity")))
+                log(L("Включи «Glass» в «Спец. возможностях»: без этого не работают микрофон пульта, ИИ и возврат в Glass после перезагрузки. Потом нажми «Назад».",
+                    "Увімкни «Glass» у «Спеціальних можливостях»: без цього не працюють мікрофон пульта, ШІ і повернення в Glass після перезавантаження. Потім натисни «Назад»."))
+                if (ai != null) ask(ai) else log(L("   окно не открылось: Настройки → Специальные возможности → Glass", "   вікно не відкрилося: Налаштування → Спеціальні можливості → Glass"))
+                if (!accessOn(ctx)) log(L("   ✗ спец. возможность Glass не включена: старый лаунчер может возвращаться. Включи её и запусти установщик ещё раз.", "   ✗ спец. можливість Glass не увімкнена: старий лаунчер може повертатися. Увімкни її і запусти встановлювач ще раз."))
+                else log(L("   ✓ спец. возможность Glass включена", "   ✓ спец. можливість Glass увімкнена"))
             }
         }
         log("")
@@ -495,15 +522,20 @@ object Installer {
             "Залишилось вручну: увійти у VPN і музичний сервіс; у RHVoice завантажити голоси" + (if (noKey) "; ключ Gemini в налаштуваннях лаунчера." else ".")))
     }
 
-    /** The system's "choose the home app" screen. */
-    private fun homeIntent(ctx: Context): Intent {
+    /** The system's "choose the home app" screen, or null where this firmware has none (many TV boxes). */
+    private fun homeIntent(ctx: Context): Intent? {
         if (Build.VERSION.SDK_INT >= 29) {
             val rm = ctx.getSystemService(android.app.role.RoleManager::class.java)
             if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME) && !rm.isRoleHeld(android.app.role.RoleManager.ROLE_HOME))
                 return rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return Intent(android.provider.Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return firstThatOpens(ctx, listOf(Intent(android.provider.Settings.ACTION_HOME_SETTINGS)))
     }
+    private fun firstThatOpens(ctx: Context, l: List<Intent>): Intent? =
+        l.firstOrNull { it.resolveActivity(ctx.packageManager) != null }?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun isHome(ctx: Context): Boolean = ctx.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+        ?.activityInfo?.packageName == ctx.packageName
+    fun accessOn(ctx: Context): Boolean = (android.provider.Settings.Secure.getString(ctx.contentResolver, "enabled_accessibility_services") ?: "").contains("${ctx.packageName}/")
 
     /** Turns back on everything the installer turned off. */
     fun undo(ctx: Context): Int {

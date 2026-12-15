@@ -1046,7 +1046,12 @@ class MainActivity : Activity() {
         }
     }
     private val idle = Runnable { if (hasWindowFocus()) showSaver() }
+    // the box's or TV's own sleep / screensaver would otherwise come before ours: the screen stays on while Glass is
+    // in front and someone used the remote in the last 4 hours, then the system may sleep as usual
+    private val letSleep = Runnable { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     private fun resetIdle() {
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        ui.removeCallbacks(letSleep); ui.postDelayed(letSleep, 4 * 3600_000L)
         ui.removeCallbacks(idle)
         val m = listOf(5, 15, 0)[prefs.getInt("saver", 0)]
         if (m > 0) ui.postDelayed(idle, m * 60_000L)
@@ -1080,7 +1085,7 @@ class MainActivity : Activity() {
             val r = Updater.latest(); val cur = Updater.current(this)
             ui.post {
                 when {
-                    r == null -> toast(L("Не удалось проверить: нет связи с GitHub", "Не вдалося перевірити: немає зв'язку з GitHub"))
+                    r == null -> toast(L("Не удалось проверить обновление: ", "Не вдалося перевірити оновлення: ") + (Updater.lastError ?: L("нет связи с GitHub", "немає зв'язку з GitHub")))
                     r.code <= cur -> toast(L("Установлена последняя версия", "Встановлено останню версію") + " (1.$cur)")
                     else -> offerUpdate(r, true)
                 }
