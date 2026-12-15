@@ -32,8 +32,8 @@
 
 ## Установка с флешки
 
-1. Скачайте `Glass.apk` со страницы [Releases](../../releases) и папку [`installer/GlassSetup`](installer/GlassSetup).
-2. Скопируйте `GlassSetup` в корень флешки, а `Glass.apk` положите в неё же.
+1. Скачайте `GlassSetup.zip` со страницы [Releases](../../releases) (там же отдельно `Glass.apk`).
+2. Распакуйте его в корень флешки: получится папка `GlassSetup` с `Glass.apk` внутри.
 3. *(Необязательно)* Ключи ИИ: переименуйте `keys.example.txt` в `keys.txt` и впишите
    - бесплатный ключ Gemini: <https://aistudio.google.com/apikey>;
    - ключ Groq для более точного распознавания речи: <https://console.groq.com/keys>.
