@@ -80,6 +80,7 @@
     <p id="tEmpty">Пока нет ни одного телевизора.<br>На телевизоре: Настройки лаунчера → «Управление с телефона» → «Показать QR-код».</p>
     <button class="big" id="scan">Добавить телевизор</button>
   </section>
+  <p class="small hide" id="tgLink" style="text-align:center"><a href="https://t.me/glass_tv_remote_bot">Открыть в Telegram: @glass_tv_remote_bot</a></p>
 
   <div id="ui" class="hide">
     <div class="tabs"><button data-t="ai" class="on" id="tbAi">ИИ</button><button data-t="pad" id="tbPad">Пульт</button><button data-t="apps" id="tbApps">Приложения</button></div>
@@ -115,7 +116,7 @@
 </main>
 <script>
 "use strict";
-const tg = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData !== undefined ? Telegram.WebApp : null;
+const tg = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData ? Telegram.WebApp : null;   // null in a plain browser
 if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#0B0D12"); tg.setBackgroundColor("#0B0D12"); } catch (e) {} }
 const RELAY = "https://ntfy.sh/";
 
@@ -226,6 +227,7 @@ $("del").onclick = e => { e.preventDefault(); const go = () => { tvs.splice(cur,
   tg && tg.showConfirm ? tg.showConfirm(t.delq, ok => ok && go()) : (confirm(t.delq) && go()); };
 
 (async () => {
+  if (!tg || !tg.initData) $("tgLink").classList.remove("hide");
   tvs = await store.get();
   // opened from the QR code with the phone camera: pair, then drop the key from the address bar
   const fromLink = location.hash.includes("p=") ? parsePair(location.href) : null;
