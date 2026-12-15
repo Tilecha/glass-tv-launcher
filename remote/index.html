@@ -60,6 +60,10 @@
   .tabs button { flex:1; border:0; background:transparent; color:var(--dim); padding:9px 4px; border-radius:999px; font:inherit; font-weight:600; cursor:pointer; }
   .tabs button.on { background:rgba(255,255,255,.16); color:var(--fg); box-shadow:inset 0 1px 0 rgba(255,255,255,.3); }
   .hide { display:none !important; }
+  .top { display:flex; align-items:center; justify-content:space-between; }
+  .lang { display:flex; gap:4px; background:rgba(0,0,0,.2); border:1px solid var(--rim); border-radius:999px; padding:3px; }
+  .lang button { border:0; background:transparent; color:var(--dim); padding:6px 10px; border-radius:999px; font:inherit; font-size:12px; font-weight:700; cursor:pointer; }
+  .lang button.on { background:rgba(255,255,255,.18); color:var(--fg); }
   .small { font-size:12px; color:var(--dim); }
   a { color:var(--warm); }
 </style>
@@ -67,7 +71,7 @@
 <body>
 <div class="bgl"><i></i><i></i><i></i></div>
 <main>
-  <h1>Glass</h1>
+  <div class="top"><h1>Glass</h1><div class="lang" id="lang"><button data-l="ru">RU</button><button data-l="uk">UK</button><button data-l="en">EN</button></div></div>
   <p class="sub" id="sub">Управление телевизором</p>
 
   <section class="card" id="tvCard">
@@ -80,7 +84,7 @@
     <p id="tEmpty">Пока нет ни одного телевизора.<br>На телевизоре: Настройки лаунчера → «Управление с телефона» → «Показать QR-код».</p>
     <button class="big" id="scan">Добавить телевизор</button>
   </section>
-  <p class="small hide" id="tgLink" style="text-align:center"><a href="https://t.me/glass_tv_remote_bot">Открыть в Telegram: @glass_tv_remote_bot</a></p>
+  <p class="small hide" id="tgLink" style="text-align:center"><a href="https://t.me/glass_tv_remote_bot"><span id="tTg">Открыть в Telegram</span>: @glass_tv_remote_bot</a></p>
 
   <div id="ui" class="hide">
     <div class="tabs"><button data-t="ai" class="on" id="tbAi">ИИ</button><button data-t="pad" id="tbPad">Пульт</button><button data-t="apps" id="tbApps">Приложения</button></div>
@@ -121,12 +125,16 @@ if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("#0B0D12"); tg.setBac
 const RELAY = "https://ntfy.sh/";
 
 // ---------- language ----------
-const lang = ((tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.language_code) || navigator.language || "ru").slice(0, 2);
+// the user's choice wins, then the Telegram / browser language
+const sysLang = ((tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.language_code) || navigator.language || "en").slice(0, 2);
+const lang = localStorage.getItem("lang") || (sysLang === "uk" ? "uk" : ["ru", "be", "kk"].includes(sysLang) ? "ru" : "en");
+document.documentElement.lang = lang;
+document.querySelectorAll("#lang button").forEach(b => { b.classList.toggle("on", b.dataset.l === lang); b.onclick = () => { localStorage.setItem("lang", b.dataset.l); location.reload(); }; });
 const T = {
-  uk: { sub:"Керування телевізором", tTv:"Телевізори", tEmpty:"Поки немає жодного телевізора.<br>На телевізорі: Налаштування лаунчера → «Керування з телефона» → «Показати QR-код».", scan:"Додати телевізор",
+  uk: { tTg:"Відкрити в Telegram", sub:"Керування телевізором", tTv:"Телевізори", tEmpty:"Поки немає жодного телевізора.<br>На телевізорі: Налаштування лаунчера → «Керування з телефона» → «Показати QR-код».", scan:"Додати телевізор",
         tbAi:"ШІ", tbPad:"Пульт", tbApps:"Застосунки", tAsk:"Попроси ШІ", tHint:"Наприклад: «увімкни Наруто», «зроби гучніше», «що зараз іде?»", tPad:"Пульт", tApps:"Застосунки", tAdd:"Додати телевізор", tDel:"Видалити вибраний",
         ask:"Увімкни наступну серію…", typeIn:"Текст у поле на екрані", online:"на зв'язку", now:"зараз: ", off:"не відповідає (увімкнений? є інтернет?)", wait:"Думаю…", added:"Телевізор додано", bad:"Це не QR-код Glass", delq:"Видалити цей телевізор з телефона?" },
-  en: { sub:"TV control", tTv:"TVs", tEmpty:"No TVs yet.<br>On the TV: Launcher settings → «Phone control» → «Show QR code».", scan:"Add a TV",
+  en: { tTg:"Open in Telegram", sub:"TV control", tTv:"TVs", tEmpty:"No TVs yet.<br>On the TV: Launcher settings → «Phone control» → «Show QR code».", scan:"Add a TV",
         tbAi:"AI", tbPad:"Remote", tbApps:"Apps", tAsk:"Ask the AI", tHint:"E.g. «play Naruto», «louder», «what's on now?»", tPad:"Remote", tApps:"Apps", tAdd:"Add a TV", tDel:"Remove selected",
         ask:"Play the next episode…", typeIn:"Text into the field on screen", online:"online", now:"now: ", off:"no answer (is it on? online?)", wait:"Thinking…", added:"TV added", bad:"This is not a Glass QR code", delq:"Remove this TV from the phone?" },
   ru: { online:"на связи", now:"сейчас: ", off:"не отвечает (включён? есть интернет?)", wait:"Думаю…", added:"Телевизор добавлен", bad:"Это не QR-код Glass", delq:"Удалить этот телевизор с телефона?" }

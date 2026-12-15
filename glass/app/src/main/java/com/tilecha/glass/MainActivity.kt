@@ -1017,12 +1017,13 @@ class MainActivity : Activity() {
     // ---------- updates ----------
     /** A newer release: ask once; «Обновить» downloads it and opens the install window. */
     private var updPending: Updater.Rel? = null
-    private fun offerUpdate(r: Updater.Rel) {
-        // only "seen" once it is really on screen: Glass may have gone to the background meanwhile
-        if (isFinishing || !hasWindowFocus()) { updPending = r; return }
-        updPending = null
-        prefs.edit().putInt("upd_seen", r.code).apply()
-        dlg.menu(L("Новая версия Glass: ", "Нова версія Glass: ") + r.name, listOf(L("Обновить сейчас", "Оновити зараз"), L("Позже (есть в настройках: «Обновления»)", "Пізніше (є в налаштуваннях: «Оновлення»)"))) { k -> if (k == 0) runUpdate(r) }
+    private var updOpen: Updater.Rel? = null
+    private fun offerUpdate(r: Updater.Rel, manual: Boolean = false) {
+        // shown once it is really on screen (Glass may be in the background); "seen" only after the user answered
+        if (isFinishing || (!manual && !hasWindowFocus())) { updPending = r; return }
+        updPending = null; updOpen = r
+        dlg.menu(L("Новая версия Glass: ", "Нова версія Glass: ") + r.name, listOf(L("Обновить сейчас", "Оновити зараз"), L("Позже (есть в настройках: «Обновления»)", "Пізніше (є в налаштуваннях: «Оновлення»)"))) { k ->
+            updOpen = null; prefs.edit().putInt("upd_seen", r.code).apply(); if (k == 0) runUpdate(r) }
     }
     private fun runUpdate(r: Updater.Rel) {
         toast(L("Скачиваю обновление…", "Завантажую оновлення…"))
@@ -1040,7 +1041,7 @@ class MainActivity : Activity() {
                 when {
                     r == null -> toast(L("Не удалось проверить: нет связи с GitHub", "Не вдалося перевірити: немає зв'язку з GitHub"))
                     r.code <= cur -> toast(L("Установлена последняя версия", "Встановлено останню версію") + " (1.$cur)")
-                    else -> offerUpdate(r)
+                    else -> offerUpdate(r, true)
                 }
             }
         }
@@ -1131,7 +1132,9 @@ class MainActivity : Activity() {
         if (!::prefs.isInitialized) return
         // Home pressed while already home: back to the start
         backToSettings = -1
+        val upd = updOpen
         hideSaver(); dlg.close(); curRow = 0; animScroll(scroll, 0, false); firstFav?.requestFocus()
+        if (upd != null) ui.postDelayed({ offerUpdate(upd) }, 700)   // the boot relaunch must not swallow the update offer
     }
 
     override fun onPause() { super.onPause(); ui.removeCallbacks(idle) }
