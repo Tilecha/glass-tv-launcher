@@ -155,6 +155,7 @@ object Help {
                 c.inputStream.use { i -> f.outputStream().use { i.copyTo(it) } }
                 JSONObject().put("result", Pkg.installAny(ctx, listOf(f)) ?: "installed").also { f.delete() }
             }
+            "log" -> JSONObject().put("log", try { File(ctx.filesDir, "setup_log.txt").readText().takeLast(6000) } catch (e: Exception) { "no installer log" })
             "help_off" -> { off(ctx); JSONObject().put("result", "help is off") }
             // named system changes, only with the device's own adb (as the installer does them)
             "sys" -> if (!sh) JSONObject().put("error", "no adb on this device") else sys(ctx, m)

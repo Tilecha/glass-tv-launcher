@@ -30,6 +30,7 @@ object Pkg {
     /** Installs one app from its APK files (one file, or a base + splits). Blocks until done; null = installed, else the reason. Call from a worker thread. */
     fun install(ctx: Context, files: List<File>): String? {
         if (files.isEmpty()) return "no files"
+        tooNew(ctx, files)?.let { return it }
         val pi = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         val id = try { pi.createSession(params) } catch (e: Exception) { return e.message ?: "session" }
@@ -65,6 +66,18 @@ object Pkg {
         } finally { try { ctx.unregisterReceiver(rx) } catch (e: Exception) { } }
         return result
     }
+
+    /** The reason an APK cannot work on this Android (its minimum version is newer), or null. On old Android the install
+     *  window shows only "parse error" and never reports back, so this is checked first. */
+    fun tooNew(ctx: Context, files: List<File>): String? {
+        val base = files.firstOrNull { f -> ctx.packageManager.getPackageArchiveInfo(f.path, 0)?.let { it.splitNames.isNullOrEmpty() } == true }
+            ?: files.firstOrNull() ?: return null
+        val info = ctx.packageManager.getPackageArchiveInfo(base.path, 0)
+            ?: return AiSession.L("не подходит к этой версии Android", "не підходить до цієї версії Android")
+        val min = info.applicationInfo?.minSdkVersion ?: 0
+        return if (min > Build.VERSION.SDK_INT) AiSession.L("нужен Android ", "потрібен Android ") + androidName(min) + AiSession.L(", здесь ", ", тут ") + Build.VERSION.RELEASE else null
+    }
+    private fun androidName(sdk: Int) = when (sdk) { 24 -> "7"; 25 -> "7.1"; 26 -> "8"; 27 -> "8.1"; 28 -> "9"; 29 -> "10"; 30 -> "11"; 31 -> "12"; 32 -> "12L"; 33 -> "13"; 34 -> "14"; 35 -> "15"; else -> "API $sdk" }
 
     /** Silently over the TV's own debugging link when it is on, otherwise through the install window. */
     fun installAny(ctx: Context, files: List<File>): String? =

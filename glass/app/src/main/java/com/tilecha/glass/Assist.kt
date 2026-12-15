@@ -1028,6 +1028,8 @@ class GlassAccess : AccessibilityService() {
         // last resort: a tap on its centre
         val r = android.graphics.Rect(); b.getBoundsInScreen(r)
         if (!r.isEmpty && Shell.run(this, "input tap ${r.centerX()} ${r.centerY()}") != null) return "tapped: $name"
+        // no adb (TV boxes): a tap gesture from the accessibility service
+        if (!r.isEmpty) { (c ?: b).let { n -> val rr = android.graphics.Rect(); n.getBoundsInScreen(rr); if (!rr.isEmpty) r.set(rr) }; gesture(r.exactCenterX(), r.exactCenterY(), null, null, 60); return "tapped: $name" }
         return "found but could not click: $q. Try moving focus with key up/down/left/right and key ok."
     }
 

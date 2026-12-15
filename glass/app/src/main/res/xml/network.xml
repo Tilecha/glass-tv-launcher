@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Old Android (7.0) lacks newer root certificates (ISRG Root X1 used by GitHub downloads, F-Droid, VideoLAN):
+     trust the current Mozilla root list as well as the system one. Cleartext stays allowed (most TV streams are http). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/roots" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

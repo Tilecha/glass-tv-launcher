@@ -131,7 +131,9 @@ object Installer {
         val mi = android.app.ActivityManager.MemoryInfo(); (ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
         return mi.totalMem shr 20
     }
-    fun installed(ctx: Context, pkg: String) = try { ctx.packageManager.getPackageInfo(pkg, 0); true } catch (e: Exception) { false }
+    fun installed(ctx: Context, pkg: String): Boolean = try { ctx.packageManager.getPackageInfo(pkg, 0); true } catch (e: Exception) {
+        // some apps ship under a variant package name (Activity Launcher: ...activitylauncher.oss)
+        try { ctx.packageManager.getPackageInfo("$pkg.oss", 0); true } catch (x: Exception) { false } }
 
     // ---------- where to get each app ----------
     // through Net: works on boxes whose DNS does not answer (DNS-over-HTTPS fallback)
@@ -343,7 +345,9 @@ object Installer {
         } else if (!adb && "f:junk" in sel) {
             // without the debugging link Android lets only the user turn system apps off: each one's own screen, «Отключить»
             val pm = ctx.packageManager
-            val left = (JUNK + if (profile < 2) GOOGLE else emptyList()).filterNot { protectedPkg(it) }
+            // apps whose screen had no «Отключить» last time (the system does not allow it) are not shown again
+            val cant = p.getStringSet("junk_cant", null) ?: emptySet()
+            val left = (JUNK + if (profile < 2) GOOGLE else emptyList()).filterNot { protectedPkg(it) || it in cant }
                 .filter { try { pm.getApplicationInfo(it, 0).enabled } catch (e: Exception) { false } }.take(15)
             if (left.isEmpty()) log(L("   лишнего не найдено", "   зайвого не знайдено"))
             else {
@@ -353,6 +357,7 @@ object Installer {
                 for (pkg in left) {
                     ask(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     if (try { !pm.getApplicationInfo(pkg, 0).enabled } catch (e: Exception) { true }) n++
+                    else p.edit().putStringSet("junk_cant", HashSet((p.getStringSet("junk_cant", null) ?: emptySet()) + pkg)).apply()
                 }
                 log(L("   отключено: $n из ${left.size}", "   вимкнено: $n з ${left.size}"))
             }
@@ -680,6 +685,7 @@ class SetupActivity : Activity() {
         val prog = s.trimStart().let { it.startsWith("скачано") || it.startsWith("завантажено") }
         if (prog && lines.isNotEmpty() && lines.last().trimStart().let { it.startsWith("скачано") || it.startsWith("завантажено") }) lines[lines.size - 1] = s else lines.add(s)
         logView.text = lines.joinToString("\n")
+        try { java.io.File(filesDir, "setup_log.txt").writeText(lines.joinToString("\n")) } catch (e: Exception) { }
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 

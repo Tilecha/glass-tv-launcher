@@ -498,6 +498,13 @@ class Tile(ctx: Context, val kind: Kind, private val s: Float) : View(ctx) {
     var tint = 0xFF6B8CFF.toInt()
     var tint2 = Color.WHITE
     var hotkey = ""
+
+    // the text is drawn, not a TextView: tell accessibility (the assistant, remote help, screen readers) what the tile says
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (contentDescription.isNullOrEmpty()) info.contentDescription = listOf(title, sub).filter { it.isNotBlank() }.joinToString(". ")
+        info.className = android.widget.Button::class.java.name
+    }
     var badge = ""
     var onFocus: ((Tile) -> Unit)? = null
     var tag2: Any? = null
