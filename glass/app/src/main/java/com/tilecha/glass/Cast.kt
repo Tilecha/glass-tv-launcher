@@ -59,6 +59,7 @@ object Cast {
     private var egl: EglBase? = null
     private var capturer: ScreenCapturerAndroid? = null
     private var helper: SurfaceTextureHelper? = null
+    @Volatile private var lastFrame = 0L
     private var source: VideoSource? = null
     private var track: VideoTrack? = null
     private var pc: PeerConnection? = null
@@ -108,9 +109,25 @@ object Cast {
             val cap = ScreenCapturerAndroid(projData, object : MediaProjection.Callback() { override fun onStop() { stop() } })
             helper = SurfaceTextureHelper.create("glass-cast", egl!!.eglBaseContext)
             source = f.createVideoSource(false)
-            cap.initialize(helper, c, source!!.capturerObserver)
+            source!!.adaptOutputFormat(w, h, 30)   // the display refresh can give more than 30 frames a second: no use, only load
+            // the virtual display gives a frame only when the screen changes: the first one comes before the phone is
+            // connected and a still screen would then stay black there. When nothing came for a while, the display is
+            // made again, which yields a fresh frame.
+            val obs = source!!.capturerObserver
+            cap.initialize(helper, c, object : org.webrtc.CapturerObserver {
+                override fun onCapturerStarted(ok: Boolean) = obs.onCapturerStarted(ok)
+                override fun onCapturerStopped() = obs.onCapturerStopped()
+                override fun onFrameCaptured(fr: org.webrtc.VideoFrame) { lastFrame = System.currentTimeMillis(); obs.onFrameCaptured(fr) }
+            })
             cap.startCapture(w, h, 30)
             capturer = cap
+            thread(name = "cast-refresh") {
+                while (capturer === cap) {
+                    try { Thread.sleep(80) } catch (e: InterruptedException) { }
+                    if (capturer !== cap) break
+                    if (System.currentTimeMillis() - lastFrame > 200) try { cap.changeCaptureFormat(w, h, 30); lastFrame = System.currentTimeMillis() } catch (e: Throwable) { }
+                }
+            }
             track = f.createVideoTrack("screen", source)
 
             val gathered = CountDownLatch(1)
