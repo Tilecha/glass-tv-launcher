@@ -200,7 +200,8 @@ let tvs = [], cur = 0, es = null;
 const waiting = {};
 // Main channel: two public MQTT brokers over WebSocket at once (no daily quota). ntfy.sh (about 250 messages
 // a day per network) is used only for TVs with an older Glass that does not speak MQTT yet.
-const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
+// the last one listens on 443: networks (and TV boxes behind them) that block other ports still reach it; user/password "public"
+const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://public.cloud.shiftr.io/mqtt"];
 let links = [];
 function mqttLink(url, topic, onMsg) {
   const L = { ws: null, ok: false, dead: false, buf: new Uint8Array(0), ping: null };
@@ -215,7 +216,8 @@ function mqttLink(url, topic, onMsg) {
     const ws = new WebSocket(url, "mqtt"); ws.binaryType = "arraybuffer"; L.ws = ws; L.buf = new Uint8Array(0);
     ws.onopen = () => {
       const cid = "glass-app-" + Math.random().toString(36).slice(2, 10);
-      ws.send(pkt(0x10, cat(str("MQTT"), new Uint8Array([4, 2, 0, 60]), str(cid))));
+      ws.send(url.includes("shiftr") ? pkt(0x10, cat(str("MQTT"), new Uint8Array([4, 0xC2, 0, 60]), str(cid), str("public"), str("public")))
+        : pkt(0x10, cat(str("MQTT"), new Uint8Array([4, 2, 0, 60]), str(cid))));
       ws.send(pkt(0x82, cat(new Uint8Array([0, 1]), str(topic), new Uint8Array([0]))));
       clearInterval(L.ping); L.ping = setInterval(() => { try { ws.send(new Uint8Array([0xC0, 0])); } catch (e) {} }, 30000);
     };

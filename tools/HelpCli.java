@@ -20,7 +20,7 @@ import java.util.zip.*;
  *           packages, install {url}, sys {op,...}, help_off.
  */
 public class HelpCli {
-    static final String[] BROKERS = {"broker.emqx.io", "broker.hivemq.com"};
+    static final String[] BROKERS = {"broker.emqx.io", "broker.hivemq.com", "public.cloud.shiftr.io"};
     static final SecureRandom RND = new SecureRandom();
 
     public static void main(String[] a) throws Exception {
@@ -35,7 +35,7 @@ public class HelpCli {
         String json = "{\"from\":\"help\",\"id\":\"" + id + "\",\"ts\":" + System.currentTimeMillis() + ",\"cmd\":\"" + cmd + "\"" + (args.trim().equals("{}") ? "" : "," + args.trim().substring(1, args.trim().length() - 1)) + "}";
         BlockingQueue<String> q = new LinkedBlockingQueue<>();
         List<Link> links = new ArrayList<>();
-        for (String b : BROKERS) { try { links.add(new Link(b, topic, q)); } catch (Exception e) { System.err.println(b + ": " + e); } }
+        for (String b : BROKERS) { if (System.getProperty("only") != null && !b.contains(System.getProperty("only"))) continue; try { links.add(new Link(b, topic, q)); } catch (Exception e) { System.err.println(b + ": " + e); } }
         Thread.sleep(800);
         String sealed = seal(key, json.getBytes(StandardCharsets.UTF_8));
         for (Link l : links) l.publish(sealed);
@@ -91,14 +91,30 @@ public class HelpCli {
 
     // ---- minimal MQTT 3.1.1 over TLS ----
     static class Link {
-        final SSLSocket s; final OutputStream o; final String topic; volatile boolean alive = true;
+        final SSLSocket s; OutputStream o; final String topic; volatile boolean alive = true;
         Link(String host, String topic, BlockingQueue<String> q) throws Exception {
             this.topic = topic;
-            s = (SSLSocket) SSLSocketFactory.getDefault().createSocket(); s.connect(new InetSocketAddress(host, 8883), 10000);
+            boolean ws = host.contains("shiftr");
+            s = (SSLSocket) SSLSocketFactory.getDefault().createSocket(); s.connect(new InetSocketAddress(host, ws ? 443 : 8883), 10000);
             javax.net.ssl.SSLParameters sp = s.getSSLParameters(); sp.setEndpointIdentificationAlgorithm("HTTPS"); s.setSSLParameters(sp); s.startHandshake();
-            o = new BufferedOutputStream(s.getOutputStream());
-            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
-            packet(0x10, cat(str("MQTT"), new byte[]{4, 2, 0, 60}, str("glass-pc-" + Integer.toHexString(RND.nextInt()))));
+            DataInputStream in;
+            if (ws) {   // MQTT over a WebSocket on 443
+                OutputStream ro = new BufferedOutputStream(s.getOutputStream()); DataInputStream ri = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+                ro.write(("GET /mqtt HTTP/1.1\r\nHost: " + host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n").getBytes()); ro.flush();
+                StringBuilder hd = new StringBuilder(); while (!hd.toString().endsWith("\r\n\r\n")) hd.append((char) ri.read());
+                if (!hd.toString().contains(" 101")) throw new IOException("ws " + hd);
+                o = new OutputStream() { ByteArrayOutputStream b = new ByteArrayOutputStream();
+                    public void write(int x) { b.write(x); }
+                    public void flush() throws IOException { byte[] d = b.toByteArray(); b.reset(); if (d.length == 0) return; ByteArrayOutputStream f = new ByteArrayOutputStream(); f.write(0x82);
+                        if (d.length < 126) f.write(0x80 | d.length); else if (d.length < 65536) { f.write(0x80 | 126); f.write(d.length >> 8); f.write(d.length & 255); } else { f.write(0x80 | 127); for (int k = 7; k >= 0; k--) f.write((int) ((((long) d.length) >> (8 * k)) & 255)); }
+                        byte[] m = new byte[4]; RND.nextBytes(m); f.write(m, 0, 4); for (int k = 0; k < d.length; k++) f.write(d[k] ^ m[k & 3]); ro.write(f.toByteArray()); ro.flush(); } };
+                in = new DataInputStream(new InputStream() { byte[] cur = new byte[0]; int pos = 0;
+                    public int read() throws IOException { while (pos >= cur.length) { int b0 = ri.readUnsignedByte(), b1 = ri.readUnsignedByte(); long len = b1 & 127; if (len == 126) len = ri.readUnsignedShort(); else if (len == 127) len = ri.readLong();
+                        byte[] d = new byte[(int) len]; ri.readFully(d); if ((b0 & 15) == 8) return -1; if ((b0 & 15) <= 2) { cur = d; pos = 0; } } return cur[pos++] & 255; } });
+            } else { o = new BufferedOutputStream(s.getOutputStream()); in = new DataInputStream(new BufferedInputStream(s.getInputStream())); }
+            String cid = "glass-pc-" + Integer.toHexString(RND.nextInt());
+            if (ws) packet(0x10, cat(str("MQTT"), new byte[]{4, (byte) 0xC2, 0, 60}, str(cid), str("public"), str("public")));
+            else packet(0x10, cat(str("MQTT"), new byte[]{4, 2, 0, 60}, str(cid)));
             packet(0x82, cat(new byte[]{0, 1}, str(topic), new byte[]{0}));
             Thread t = new Thread(() -> { try { while (alive) { int h = in.readUnsignedByte(); int len = 0, mul = 1, d; do { d = in.readUnsignedByte(); len += (d & 127) * mul; mul *= 128; } while ((d & 128) != 0);
                 byte[] b = new byte[len]; in.readFully(b);

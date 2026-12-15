@@ -28,7 +28,8 @@ import kotlin.concurrent.thread
  *   settings. No free shell commands: a leaked key must not turn into full control of the system.
  */
 object Help {
-    private val BROKERS = listOf("broker.emqx.io" to 8883, "broker.hivemq.com" to 8883)
+    // the third one is MQTT over a WebSocket on port 443, for networks that block 8883 (user and password "public")
+    private val BROKERS = listOf(Triple("broker.emqx.io", 8883, null), Triple("broker.hivemq.com", 8883, null), Triple("public.cloud.shiftr.io", 443, "public"))
     private const val DAY = 24 * 3600_000L
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var links: List<Mqtt> = emptyList()
@@ -68,7 +69,7 @@ object Help {
         val k = Base64.decode(prefs(app).getString("help_key", "") ?: "", Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         if (runningTopic != t) {
             links.forEach { it.stop() }
-            links = BROKERS.map { (h, port) -> Mqtt(h, port, "glass/$t") { s -> incoming(app, k, s) }.start() }
+            links = BROKERS.map { (h, port, u) -> Mqtt(h, port, "glass/$t", u) { s -> incoming(app, k, s) }.start() }
             runningTopic = t
         }
         ui.post { badge(app, true) }

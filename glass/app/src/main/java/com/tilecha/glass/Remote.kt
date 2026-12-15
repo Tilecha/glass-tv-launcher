@@ -30,7 +30,8 @@ object Remote {
     const val PAGE = "https://tilecha.github.io/glass-tv-launcher/remote/"
     private const val RELAY = "https://ntfy.sh/"
     /** Main channel: public MQTT brokers, both at once (no daily quota); ntfy stays for pages of older versions. */
-    private val BROKERS = listOf("broker.emqx.io" to 8883, "broker.hivemq.com" to 8883)
+    // the third one is MQTT over a WebSocket on port 443, for networks that block 8883 (user and password "public")
+    private val BROKERS = listOf(Triple("broker.emqx.io", 8883, null), Triple("broker.hivemq.com", 8883, null), Triple("public.cloud.shiftr.io", 443, "public"))
     @Volatile private var links: List<Mqtt> = emptyList()
     /** Voice from the phone comes in pieces (a broker message should stay small): voice id -> pieces. */
     private val parts = HashMap<String, Array<ByteArray?>>()
@@ -116,7 +117,7 @@ object Remote {
         val app = ctx.applicationContext
         val (t0, k0) = creds(app)
         links.forEach { it.stop() }
-        links = BROKERS.map { (h, port) -> Mqtt(h, port, "glass/$t0") { s -> if (my == gen) incoming(app, t0, k0, s, null, "mqtt") }.start() }
+        links = BROKERS.map { (h, port, u) -> Mqtt(h, port, "glass/$t0", u) { s -> if (my == gen) incoming(app, t0, k0, s, null, "mqtt") }.start() }
         thread(name = "glass-remote") {
             while (enabled(app) && my == gen) {
                 val (topic, key) = creds(app)

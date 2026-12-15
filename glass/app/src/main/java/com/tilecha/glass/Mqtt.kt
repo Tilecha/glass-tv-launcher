@@ -17,7 +17,7 @@ import kotlin.concurrent.thread
  * Public brokers carry the phone <-> TV messages without a daily quota (ntfy.sh allows ~250 a day per network).
  * The messages are AES-GCM sealed by Remote before they get here, so the broker sees only noise.
  */
-class Mqtt(private val host: String, private val port: Int, private val topic: String, private val onMessage: (String) -> Unit) {
+class Mqtt(private val host: String, private val port: Int, private val topic: String, private val user: String? = null, private val onMessage: (String) -> Unit) {
     @Volatile private var alive = true
     @Volatile private var out: OutputStream? = null
     @Volatile private var sock: SSLSocket? = null
@@ -47,11 +47,15 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         s.startHandshake()
         if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, s.session)) throw java.io.IOException("certificate does not match $host")
         s.soTimeout = 90_000
-        val o = BufferedOutputStream(s.outputStream)
-        val i = DataInputStream(BufferedInputStream(s.inputStream))
+        val o: OutputStream; val i: DataInputStream
+        if (port == 443) {
+            // MQTT over a WebSocket on the HTTPS port: networks that block 8883 still let this through
+            val ws = WebSocket(s, host); o = ws.out; i = DataInputStream(ws.inp)
+        } else { o = BufferedOutputStream(s.outputStream); i = DataInputStream(BufferedInputStream(s.inputStream)) }
         val cid = "glass-tv-" + ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-        // CONNECT: protocol "MQTT" level 4, clean session, keep-alive 60 s
-        packet(o, 0x10, str("MQTT") + byteArrayOf(4, 2, 0, 60) + str(cid))
+        // CONNECT: protocol "MQTT" level 4, clean session, keep-alive 60 s (+ user and password where the broker wants them)
+        if (user == null) packet(o, 0x10, str("MQTT") + byteArrayOf(4, 2, 0, 60) + str(cid))
+        else packet(o, 0x10, str("MQTT") + byteArrayOf(4, 0xC2.toByte(), 0, 60) + str(cid) + str(user) + str(user))
         val (h, body) = read(i)
         if (h shr 4 != 2 || body.size < 2 || body[1].toInt() != 0) throw java.io.IOException("connect refused")
         packet(o, 0x82, byteArrayOf(0, 1) + str(topic) + byteArrayOf(0))   // SUBSCRIBE, QoS 0
@@ -61,7 +65,7 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
             while (out === o) {
                 try { Thread.sleep(30_000) } catch (e: InterruptedException) { }
                 if (out !== o) break
-                try { synchronized(o) { o.write(0xC0); o.write(0); o.flush() } } catch (e: Exception) { break }
+                try { synchronized(o) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush() } } catch (e: Exception) { break }
             }
         }
         while (alive) {
@@ -88,5 +92,50 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         if (len > 4_000_000) throw java.io.IOException("too big")
         val b = ByteArray(len); i.readFully(b)
         return h to b
+    }
+}
+
+/** A client WebSocket (RFC 6455) over an open TLS socket: binary frames, masked as clients must; ping is answered. */
+private class WebSocket(s: SSLSocket, host: String) {
+    private val raw = BufferedOutputStream(s.outputStream)
+    private val rin = DataInputStream(BufferedInputStream(s.inputStream))
+    init {
+        val key = android.util.Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, android.util.Base64.NO_WRAP)
+        raw.write(("GET /mqtt HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\n" +
+            "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n").toByteArray()); raw.flush()
+        val status = line(); if (!status.contains(" 101")) throw java.io.IOException("websocket: $status")
+        while (line().isNotEmpty()) { }
+    }
+    private fun line(): String { val b = ByteArrayOutputStream(); while (true) { val c = rin.read(); if (c < 0) throw java.io.EOFException(); if (c == '\n'.code) break; if (c != '\r'.code) b.write(c) }; return b.toString() }
+    private fun frame(op: Int, data: ByteArray, off: Int = 0, len: Int = data.size) = synchronized(raw) {
+        raw.write(0x80 or op)
+        when { len < 126 -> raw.write(0x80 or len); len < 65536 -> { raw.write(0x80 or 126); raw.write(len shr 8); raw.write(len and 255) }
+            else -> { raw.write(0x80 or 127); for (k in 7 downTo 0) raw.write(((len.toLong() shr (8 * k)) and 255).toInt()) } }
+        val m = ByteArray(4).also { SecureRandom().nextBytes(it) }; raw.write(m)
+        val x = ByteArray(len) { (data[off + it].toInt() xor m[it and 3].toInt()).toByte() }; raw.write(x); raw.flush()
+    }
+    /** Collects one MQTT packet and sends it as one frame on flush. */
+    val out = object : OutputStream() {
+        private val buf = ByteArrayOutputStream()
+        override fun write(b: Int) { buf.write(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) { buf.write(b, off, len) }
+        override fun flush() { if (buf.size() > 0) { frame(2, buf.toByteArray()); buf.reset() } }
+    }
+    val inp = object : java.io.InputStream() {
+        private var cur = ByteArray(0); private var pos = 0
+        private fun fill(): Boolean {
+            while (pos >= cur.size) {
+                val b0 = rin.readUnsignedByte(); val b1 = rin.readUnsignedByte()
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) len = rin.readUnsignedShort().toLong() else if (len == 127L) len = rin.readLong()
+                if (len > 4_000_000) throw java.io.IOException("frame too big")
+                val mask = if (b1 and 0x80 != 0) ByteArray(4).also { rin.readFully(it) } else null
+                val d = ByteArray(len.toInt()); rin.readFully(d); if (mask != null) for (k in d.indices) d[k] = (d[k].toInt() xor mask[k and 3].toInt()).toByte()
+                when (b0 and 0x0F) { 8 -> return false; 9 -> frame(10, d); 0, 1, 2 -> { cur = d; pos = 0 } }
+            }
+            return true
+        }
+        override fun read(): Int = if (!fill()) -1 else cur[pos++].toInt() and 0xFF
+        override fun read(b: ByteArray, off: Int, len: Int): Int { if (len == 0) return 0; if (!fill()) return -1; val n = minOf(len, cur.size - pos); System.arraycopy(cur, pos, b, off, n); pos += n; return n }
     }
 }
