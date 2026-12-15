@@ -1211,6 +1211,10 @@ class BootReceiver : BroadcastReceiver() {
         val open = Runnable {
             try { app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) } catch (e: Exception) { }
         }
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            // after an update the CVTE firmware switches to the TV input ("Нет сигнала"): come back on screen
+            h.postDelayed(open, 1500); h.postDelayed({ open.run(); pending.finish() }, 4000); return
+        }
         h.post(open)
         h.postDelayed(open, 6000)
         h.postDelayed({ open.run(); pending.finish() }, 9000)
