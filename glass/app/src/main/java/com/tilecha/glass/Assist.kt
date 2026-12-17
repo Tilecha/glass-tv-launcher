@@ -454,7 +454,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             .put(f("type_text", "Type text into the focused or first text field on screen.", s("text", "text"), Triple("submit", "boolean", "press Enter/search after typing"), req = listOf("text")))
             .put(f("key", "Press a remote key. Arrows and ok move focus and press the focused item (returns the screen after).", s("name", "one of: up, down, left, right, ok, menu, back, home, play_pause, next, previous, stop, volume_up, volume_down, mute")))
             .put(f("set_volume", "Set the TV volume.", Triple("percent", "integer", "0-100")))
-            .put(f("open_url", "Open a web page in the browser.", s("url", "full URL")))
+            .put(f("open_url", "Open a link. If an installed app opens links of that site itself (a video or title page of its own site), the link opens in that app, else in the browser.", s("url", "full URL")))
             .put(f("app_theme", "Switch the system dark/light theme for all apps.", Triple("dark", "boolean", "true = dark, false = light")))
             .put(f("remember_watch", "Remember what was just started playing, so later you can continue the series where the user is.", s("title", "title as the user calls it"), s("app", "app label"), s("season", "season number or empty"), s("episode", "episode number or empty"), s("voice", "the voice-over / translation that was chosen, or empty"), req = listOf("title", "app")))
             .put(f("set_weather_city", "Change the launcher weather city (any city in the world). Also moves the clock to its time zone.", s("city", "city name, any language")))
@@ -555,6 +555,10 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             }
             "open_url" -> {
                 val i = Intent(Intent.ACTION_VIEW, Uri.parse(a.optString("url")))
+                // a link that an installed app opens itself (its own site: a film page, a video) goes to that app, not the browser
+                val browsers = pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/")), 0).map { it.activityInfo.packageName }.toSet()
+                val app = pm.queryIntentActivities(i, 0).map { it.activityInfo.packageName }.firstOrNull { it !in browsers && it != ctx.packageName }
+                if (app != null) { i.setPackage(app); start(i); leaveAndSettle(); return JSONObject().put("result", "opened in ${label(app)}").put("screen", GlassAccess.inst?.dump() ?: "") }
                 if (installed("com.phlox.tvwebbrowser")) i.setPackage("com.phlox.tvwebbrowser")
                 start(i); ok()
             }
