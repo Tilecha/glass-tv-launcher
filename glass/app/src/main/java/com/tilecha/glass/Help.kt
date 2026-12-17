@@ -168,7 +168,10 @@ object Help {
                     if (src and android.view.InputDevice.SOURCE_KEYBOARD == android.view.InputDevice.SOURCE_KEYBOARD) kinds += "keys"
                     if (src and android.view.InputDevice.SOURCE_DPAD == android.view.InputDevice.SOURCE_DPAD) kinds += "dpad"
                     arr.put("${d.name} [${kinds.joinToString(",")}] vid=${d.vendorId} pid=${d.productId}") }
-                JSONObject().put("inputs", arr)
+                val au = org.json.JSONArray()
+                if (android.os.Build.VERSION.SDK_INT >= 23) { val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                    for (d in am.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS)) au.put("${d.productName} type=${d.type} id=${d.id}") }
+                JSONObject().put("inputs", arr).put("audio_in", au)
             }
             "scroll" -> JSONObject().put("result", GlassAccess.inst?.scroll(m.optInt("n", 1)) ?: "accessibility service is off")   // n > 0 down, < 0 up
             "intent" -> {
