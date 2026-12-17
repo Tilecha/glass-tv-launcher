@@ -41,6 +41,8 @@ object Help {
     fun active(ctx: Context) = prefs(ctx).getString("help_key", null) != null && System.currentTimeMillis() < until(ctx)
     fun status(): String = links.joinToString("  ") { (if (it.connected) "✓ " else "✗ ") + it.name + (if (it.received > 0) " (${it.received})" else "") + (if (!it.connected && it.lastError.isNotEmpty()) ": " + it.lastError else "") } +
         (if (Fresh.lastDrop.isNotEmpty()) "  · отброшено: " + Fresh.lastDrop else "")
+    /** A short stable id of this device (ANDROID_ID), so commands can be addressed when one key is on several devices. */
+    fun devId(ctx: Context): String = (android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "x").take(8)
     fun hasKey(ctx: Context) = prefs(ctx).getString("help_key", null) != null
 
     /** Looks for a key on a stick; a new one turns help on for 24 h. Then starts or stops the channel. Any thread. */
@@ -106,6 +108,8 @@ object Help {
         if (!active(ctx)) return
         val m = Remote.open(key, sealed) ?: return
         if (m.optString("from") != "help") return
+        // one key may be on several devices: a command with "dev" is only for that one
+        m.optString("dev").takeIf { it.isNotEmpty() }?.let { if (it != devId(ctx)) return }
         val id = m.optString("id"); val ts = m.optLong("ts")
         // a TV box without a clock battery may live in another year: then the time check would drop everything
         if (id.isEmpty() || !Fresh.ok(ctx, "help", ts, 300_000) || !synchronized(seen) { seen.add(id) }) return
@@ -121,7 +125,7 @@ object Help {
         val tools = AgentTools(ctx) { true }
         val sh = Shell.available(ctx)
         return when (m.optString("cmd")) {
-            "info" -> JSONObject().put("model", "${Build.MANUFACTURER} ${Build.MODEL}").put("device", Build.DEVICE).put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
+            "info" -> JSONObject().put("dev", devId(ctx)).put("name", Remote.tvName(ctx)).put("model", "${Build.MANUFACTURER} ${Build.MODEL}").put("device", Build.DEVICE).put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
                 .put("abi", Build.SUPPORTED_ABIS.joinToString()).put("glass", Updater.current(ctx)).put("time", java.util.Date().toString()).put("clock_wrong", Net.clockWrong())
                 .put("adb", sh).put("home_is_glass", Installer.isHome(ctx)).put("access_on", Installer.accessOn(ctx)).put("access_running", GlassAccess.inst != null)
                 .put("foreground", GlassAccess.inst?.foreground() ?: "").put("free_mb", Installer.freeBytes(ctx) shr 20).put("ram_mb", Installer.ramMb(ctx))
