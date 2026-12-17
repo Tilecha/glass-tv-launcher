@@ -158,6 +158,18 @@ object Help {
                 synchronized(lock) { val until = System.currentTimeMillis() + 240_000; while (ans == null && System.currentTimeMillis() < until) lock.wait(5000) }
                 JSONObject().put("answer", ans ?: "…").put("ms", System.currentTimeMillis() - t0)
             }
+            // connected input devices (remote, air mouse dongle): name, sources, enabled
+            "inputs" -> {
+                val im = ctx.getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager
+                val arr = org.json.JSONArray()
+                for (id in im.inputDeviceIds) { val d = im.getInputDevice(id) ?: continue
+                    val src = d.sources; val kinds = mutableListOf<String>()
+                    if (src and android.view.InputDevice.SOURCE_MOUSE == android.view.InputDevice.SOURCE_MOUSE) kinds += "mouse"
+                    if (src and android.view.InputDevice.SOURCE_KEYBOARD == android.view.InputDevice.SOURCE_KEYBOARD) kinds += "keys"
+                    if (src and android.view.InputDevice.SOURCE_DPAD == android.view.InputDevice.SOURCE_DPAD) kinds += "dpad"
+                    arr.put("${d.name} [${kinds.joinToString(",")}] vid=${d.vendorId} pid=${d.productId}") }
+                JSONObject().put("inputs", arr)
+            }
             "scroll" -> JSONObject().put("result", GlassAccess.inst?.scroll(m.optInt("n", 1)) ?: "accessibility service is off")   // n > 0 down, < 0 up
             "intent" -> {
                 val i = Intent()
