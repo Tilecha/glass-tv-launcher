@@ -175,6 +175,7 @@ object Help {
                 .inputStream.bufferedReader().readText().lines().filter { l -> m.optString("grep").let { it.isEmpty() || l.contains(it, true) } }.joinToString("\n").takeLast(12000) } catch (e: Exception) { e.toString() })
                 .put("mic_trace", try { File(ctx.filesDir, "mic_trace.txt").readText().takeLast(3000) } catch (e: Exception) { "" })
             "log" -> JSONObject().put("log", try { File(ctx.filesDir, "setup_log.txt").readText().takeLast(6000) } catch (e: Exception) { "no installer log" })
+                .put("crash", try { File(crashDir(ctx), "crash.txt").readText().takeLast(12000) } catch (e: Exception) { "no crashes" })
             // the name the phone remote shows (and the system device name when adb is there)
             "name" -> { val n = m.optString("name").filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().take(30)
                 if (n.isEmpty()) JSONObject().put("error", "empty") else {

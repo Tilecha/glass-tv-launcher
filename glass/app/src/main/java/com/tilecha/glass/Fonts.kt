@@ -46,9 +46,22 @@ object Fonts {
     }
 }
 
+fun crashDir(c: android.content.Context): java.io.File = c.createDeviceProtectedStorageContext().filesDir
+
 class GlassApp : Application() {
     override fun onCreate() {
-        super.onCreate(); Fonts.install(this)
+        super.onCreate()
+        // every crash goes to a file (device storage: readable before unlock too); remote help "log" returns it
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val f = java.io.File(crashDir(this), "crash.txt")
+                if (f.length() > 60_000) f.writeText(f.readText().takeLast(30_000))
+                f.appendText("=== " + java.util.Date() + " thread " + t.name + " v" + packageManager.getPackageInfo(packageName, 0).versionName + "\n" + android.util.Log.getStackTraceString(e) + "\n")
+            } catch (x: Throwable) { }
+            prev?.uncaughtException(t, e)
+        }
+        Fonts.install(this)
         // a private build can carry the AI keys in assets/keys.txt (never in the public repo): taken once, when none are set
         try {
             if ((getSystemService(android.os.UserManager::class.java)).isUserUnlocked) {
