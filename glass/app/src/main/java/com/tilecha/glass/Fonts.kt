@@ -49,8 +49,10 @@ object Fonts {
 fun crashDir(c: android.content.Context): java.io.File = c.createDeviceProtectedStorageContext().filesDir
 
 class GlassApp : Application() {
+    companion object { @Volatile var app: Application? = null }
     override fun onCreate() {
         super.onCreate()
+        app = this
         // every crash goes to a file (device storage: readable before unlock too); remote help "log" returns it
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->

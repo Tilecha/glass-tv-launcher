@@ -377,6 +377,12 @@ class VoiceRec(private val onLevel: (Float) -> Unit, private val onDone: (ByteAr
             val rec = try { AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 6400)) }
                       catch (e: Exception) { null }
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) { running = false; rec?.release(); onDone(null); return@thread }
+            // a TV box may route the default input to its own (empty) codec: take the remote's USB mic when there is one
+            try { if (android.os.Build.VERSION.SDK_INT >= 23) {
+                val am = GlassApp.app!!.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+                val usb = am.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE || it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET }
+                if (usb != null) { rec.setPreferredDevice(usb); trace?.invoke("input: " + usb.productName + " type=" + usb.type) }
+            } } catch (e: Exception) {}
             val pcm = ByteArrayOutputStream()
             val buf = ShortArray(1600)   // 100 ms
             rec.startRecording()
