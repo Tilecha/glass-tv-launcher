@@ -61,10 +61,17 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
     }
 
     private fun session() {
-        val s = SSLSocketFactory.getDefault().createSocket() as SSLSocket
+        // the address: the system DNS with a time limit, else DNS-over-HTTPS (TV boxes with a broken DNS hung here for minutes)
+        lastError = "DNS…"
+        val ip = resolve(host) ?: throw java.io.IOException("DNS: $host")
+        lastError = "connect…"
+        val plain = java.net.Socket(); plain.connect(InetSocketAddress(ip, port), 15000); plain.soTimeout = 20000
+        lastError = "TLS…"
+        // layered on the plain socket with the real name: TLS gets SNI and the certificate is checked against the name
+        val s = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(plain, host, port, true) as SSLSocket
         sock = s
-        s.connect(InetSocketAddress(host, port), 15000)
         s.startHandshake()
+        lastError = ""
         if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, s.session)) throw java.io.IOException("certificate does not match $host")
         s.soTimeout = 90_000
         val o: OutputStream; val i: DataInputStream
@@ -97,6 +104,14 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
             if (p <= b.size) received++
             if (p <= b.size) try { onMessage(String(b, p, b.size - p)) } catch (e: Exception) { }
         }
+    }
+
+    private fun resolve(h: String): java.net.InetAddress? {
+        val q = java.util.concurrent.LinkedBlockingQueue<Any>()
+        thread(isDaemon = true) { try { q.add(java.net.InetAddress.getByName(h)) } catch (e: Exception) { q.add(e) } }
+        val r = q.poll(6, java.util.concurrent.TimeUnit.SECONDS)
+        if (r is java.net.InetAddress) return r
+        return Net.resolve(h)?.let { java.net.InetAddress.getByName(it) }
     }
 
     private fun str(s: String): ByteArray { val b = s.toByteArray(); return byteArrayOf((b.size shr 8).toByte(), b.size.toByte()) + b }

@@ -47,6 +47,7 @@ object Help {
     fun check(ctx: Context) {
         val app = ctx.applicationContext
         thread {
+            sync(app)   // the channel first: reading the stick may be slow (or hang on a box without adb)
             try { readUsb(app)?.let { (t, k) ->
                 val p = prefs(app)
                 if (p.getString("help_topic", null) != t || p.getString("help_key", null) != k) {
@@ -82,7 +83,7 @@ object Help {
 
     private fun readUsb(ctx: Context): Pair<String, String>? {
         // with the device's own adb the shell reads any file; else the app reads the folder (text up to Android 10, the QR picture always)
-        Installer.usbDir(ctx)?.let { d -> parse(Shell.run(ctx, "cat '$d/help.txt' 2>/dev/null").orEmpty())?.let { return it } }
+        if (Shell.available(ctx)) Installer.usbDir(ctx)?.let { d -> parse(Shell.run(ctx, "cat '$d/help.txt' 2>/dev/null").orEmpty())?.let { return it } }
         val dir = Installer.usbDirApp() ?: return null
         try { parse(File(dir, "help.txt").readText())?.let { return it } } catch (e: Exception) { }
         val png = File(dir, "help.png")

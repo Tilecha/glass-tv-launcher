@@ -13,12 +13,16 @@ import java.io.File
 object Shell {
     @Volatile private var conn: Dadb? = null
 
+    /** No adbd on this device (TV boxes): do not knock again for a minute, every caller would wait for the refusal. */
+    @Volatile private var downUntil = 0L
     @Synchronized fun run(ctx: Context, cmd: String): String? {
+        if (System.currentTimeMillis() < downUntil) return null
         repeat(2) {
             try {
                 val d = conn ?: Dadb.create("127.0.0.1", 5555, keys(ctx)).also { conn = it }
                 return d.shell(cmd).allOutput
             } catch (e: Throwable) {
+                if (generateSequence(e) { it.cause }.any { it is java.net.ConnectException }) { downUntil = System.currentTimeMillis() + 60_000; return null }
                 android.util.Log.w("Glass", "shell: $cmd", e)
                 try { conn?.close() } catch (x: Throwable) { }
                 conn = null
