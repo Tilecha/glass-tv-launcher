@@ -1025,7 +1025,13 @@ class GlassAccess : AccessibilityService() {
     }
     private fun clickable(x: AccessibilityNodeInfo) = !x.isEditable && (x.isClickable || x.isCheckable || x.isFocusable)
     /** A card: clickable, with a few texts inside (a focusable list or panel is not one). */
-    private fun card(x: AccessibilityNodeInfo) = x.isClickable && !x.isEditable && x.childCount in 1..12 && !(x.className?.toString().orEmpty().let { "Recycler" in it || "ListView" in it || "ScrollView" in it || "GridView" in it })
+    /** Web content (a site inside an app): its clickable blocks hold whole pages, so they are never folded into one line. */
+    private fun inWeb(x: AccessibilityNodeInfo): Boolean {
+        var p: AccessibilityNodeInfo? = x; var n = 0
+        while (p != null && n++ < 40) { if (p.className?.toString()?.contains("WebView") == true) return true; p = p.parent }
+        return false
+    }
+    private fun card(x: AccessibilityNodeInfo) = x.isClickable && !x.isEditable && x.childCount in 1..12 && !inWeb(x) && !(x.className?.toString().orEmpty().let { "Recycler" in it || "ListView" in it || "ScrollView" in it || "GridView" in it })
     /** An icon button without text: named after its view id ("icon search IB"), so it can be found and clicked. */
     private fun iconName(x: AccessibilityNodeInfo): String? =
         if (!clickable(x)) null else x.viewIdResourceName?.substringAfter(":id/")?.replace('_', ' ')?.trim()?.takeIf { it.isNotEmpty() }?.let { "icon $it" }
