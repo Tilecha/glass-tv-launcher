@@ -33,7 +33,7 @@ object Power {
      */
     @Volatile private var wake: android.os.PowerManager.WakeLock? = null
     private var awakeWatching = false
-    fun keepUsbAwake(ctx: Context) {
+    @Synchronized fun keepUsbAwake(ctx: Context) {
         val app = ctx.applicationContext
         if (awakeWatching) return
         if (try { app.packageManager.getPackageInfo("com.cvte.tv.launcher.space", 0); true } catch (e: Exception) { false }) return

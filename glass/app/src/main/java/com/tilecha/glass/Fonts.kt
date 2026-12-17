@@ -62,6 +62,8 @@ class GlassApp : Application() {
             prev?.uncaughtException(t, e)
         }
         Fonts.install(this)
+        // TV boxes: keep the USB port (air mouse dongle) alive while the screen is off, without waiting for the accessibility service
+        try { Power.keepUsbAwake(this) } catch (e: Exception) { }
         // a private build can carry the AI keys in assets/keys.txt (never in the public repo): taken once, when none are set
         try {
             if ((getSystemService(android.os.UserManager::class.java)).isUserUnlocked) {
