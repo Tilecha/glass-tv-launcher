@@ -409,7 +409,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
         return "You are the voice assistant (Gemini) built into the Glass launcher on the user's Android TV in Ukraine. You are not Salute, Alice or Sber. Now: $now, Europe/Kyiv.\n" +
             "Your built-in knowledge is out of date. For anything that may have changed (news, events, people, prices, exchange rates, weather, sports, releases, versions, schedules, anything 'latest', 'new' or 'current') call web_search first and answer from its results (PAGE sections hold the text of the top pages, take exact figures from there; use read_page for another link if needed), checking dates against today. Never say you have no internet access or cannot find data before you have tried search and read_page.\n" +
             "You control this TV with functions. When the user asks to do something (open, launch, turn on/off, play, find, switch, volume, VPN, settings), do it with functions instead of explaining how. " +
-            "WATCHING (films, series, anime, streams): pick the app by the rules below, open_app, then app_search if has_search, otherwise its search button/field (click, type_text with submit), open the best matching title, and KEEP GOING until the video is actually playing: a title page, a season picker, an episode list, a voice-over/translation/player/server/quality chooser are NOT the end, press through them (click the play/watch/Смотреть button, the season, the episode, the first voice-over, in a quality chooser the quality from the QUALITY rule). Check the screen after each step; stop only when the screen is a player (no lists, playback controls or an empty screen with time). Never reply before that, unless the title truly does not exist in the app. " +
+            "WATCHING (films, series, anime, streams): do NOT web_search first, go straight to the app (web_search only if the app finds nothing, to get the exact title); pick the app by the rules below, open_app, then app_search if has_search, otherwise its search button/field (click, type_text with submit), open the best matching title, and KEEP GOING until the video is actually playing: a title page, a season picker, an episode list, a voice-over/translation/player/server/quality chooser are NOT the end, press through them (click the play/watch/Смотреть button, the season, the episode, the first voice-over, in a quality chooser the quality from the QUALITY rule). If a key press is not available, click the visible item by its text instead. Check the screen after each step; stop only when the screen is a player (no lists, playback controls or an empty screen with time). Never reply before that, unless the title truly does not exist in the app. " +
             "Seasons: in many apps (Anixart and other anime apps especially) every season or part is a SEPARATE title with its own name. Use your knowledge of the franchise to find which title is the asked season (e.g. Наруто season 2 = «Наруто: Ураганные хроники» / Naruto Shippuden; Атака титанов season 4 = «Атака титанов: Финал»; Ван-Пис is one long title) and search that title; if unsure, open the franchise's titles in the search results and compare by year and episode count. In apps with one page per series (HDrezka, Netflix...), choose the season in its season tab/list/dropdown, then the episode. In HDrezka-like apps the season list depends on the chosen voice-over (озвучка / перевод): if the wanted season is missing, open the voice-over list and pick another one (try the big ones first: LostFilm, HDrezka Studio, Кубик в Кубе, NewStudio, Пифагор, Дубляж, Оригинал), then open the season list again; repeat until the season is there. Clicking a dropdown (e.g. \"Сезон 9\") opens its list, then click the wanted item in it. " +
             "Episode lists: find the episode by its text (\"Серия 5\" / \"5 серия\" / \"Эпизод 5\" / just 5); if not visible, scroll with key down/right and look again. " +
             "Continue watching: when the user names a series/anime without an episode (or says продолжи / дальше / следующую), play the episode that is next in the queue: if the app shows where the user stopped (Продолжить, a watched mark, a progress bar, История), use that; otherwise take the watch log below and play the episode after the last one logged (same season), or episode 1 if it is not in the log. Say which season and episode you started. " +
@@ -646,7 +646,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 // an on-screen keyboard would take these keys (ok types a letter): close it first
                 if (GlassAccess.inst?.keyboardShown() == true) { GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(400) }
                 val before = GlassAccess.inst?.dump() ?: ""
-                if (!Shell.key(ctx, code)) return err("key press is not available")
+                if (!Shell.key(ctx, code) && GlassAccess.inst?.keyNoAdb(code) != true) return err("key press is not available")
                 return JSONObject().put("result", "pressed").put("screen", settle(before, if (code == 23) 2500 else 1000))
             }
             "back" -> { leave(); GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) ?: return err("screen reader service is off") }
@@ -888,7 +888,10 @@ class GlassAccess : AccessibilityService() {
         val ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) })
         if (ok) n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, t.length); putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, t.length) })
-        if (ok && submit && android.os.Build.VERSION.SDK_INT >= 30) n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        if (ok && submit) {
+            if (android.os.Build.VERSION.SDK_INT >= 30) n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            else if (!Shell.available(this)) { n.refresh(); keyNoAdb(23) }   // old Android without adb: the search button next to the field
+        }
         return ok
     }
 
@@ -932,6 +935,45 @@ class GlassAccess : AccessibilityService() {
     fun currentApp(): String? = try { appRoots().firstOrNull()?.packageName?.toString()?.takeIf { it != packageName } } catch (e: Exception) { null }
     /** The app on screen now, by name (for the phone remote). */
     fun foreground(): String = (lastPkg ?: currentApp() ?: "").let { p -> try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p, 0)).toString() } catch (e: Exception) { p } }
+
+    /**
+     * Remote keys without adb (TV boxes): arrows move the input focus to the nearest focusable view that way,
+     * OK clicks the focused view; in a text field OK presses the search/submit button next to it.
+     */
+    fun keyNoAdb(code: Int): Boolean {
+        val r = android.graphics.Rect(); val q = android.graphics.Rect()
+        val all = ArrayList<AccessibilityNodeInfo>()
+        fun walk(x: AccessibilityNodeInfo?) { if (x == null) return; if (x.isVisibleToUser && (x.isFocusable || x.isClickable)) all.add(x); for (i in 0 until x.childCount) walk(x.getChild(i)) }
+        appRoots().forEach { walk(it) }
+        val f = try { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (e: Exception) { null }
+        if (code == 23) {
+            if (f == null) return false
+            if (f.isEditable) {
+                f.getBoundsInScreen(r)
+                if (android.os.Build.VERSION.SDK_INT >= 30 && f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
+                val words = listOf("search", "find", "submit", "go", "поиск", "найти", "искать", "пошук", "знайти")
+                val b = all.filter { n -> !n.isEditable && n.isClickable && run {
+                    val t = ((n.text ?: "").toString() + " " + (n.contentDescription ?: "") + " " + (n.viewIdResourceName ?: "")).lowercase()
+                    words.any { t.contains(it) } } }
+                    .minByOrNull { n -> n.getBoundsInScreen(q); kotlin.math.abs(q.centerY() - r.centerY()) * 3 + kotlin.math.abs(q.centerX() - r.right) }
+                    ?: return false
+                return b.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            var x: AccessibilityNodeInfo? = f
+            while (x != null && !x.isClickable) x = x.parent
+            return (x ?: f).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        val cands = all.filter { it.isFocusable }
+        if (f == null) return cands.firstOrNull()?.performAction(AccessibilityNodeInfo.ACTION_FOCUS) == true
+        f.getBoundsInScreen(r)
+        val best = cands.filter { it != f }.mapNotNull { n ->
+            n.getBoundsInScreen(q)
+            val dx = q.centerX() - r.centerX(); val dy = q.centerY() - r.centerY()
+            val (main, side) = when (code) { 19 -> -dy to dx; 20 -> dy to dx; 21 -> -dx to dy; else -> dx to dy }
+            if (main <= 4) null else n to (main + 2 * kotlin.math.abs(side))
+        }.minByOrNull { it.second }?.first ?: return false
+        return best.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+    }
 
     fun keyboardShown() = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (e: Exception) { false }
     /** All visible text under a node, joined (a card: title, episodes, rating). */
