@@ -291,6 +291,7 @@ object Backdrop {
 
     fun boxBlur(b: Bitmap, r: Int) {
         val w = b.width; val h = b.height
+        if (w.toLong() * h > 16_000_000L) return
         val px = IntArray(w * h); b.getPixels(px, 0, w, 0, 0, w, h)
         val tmp = IntArray(w * h)
         fun pass(src: IntArray, dst: IntArray, horizontal: Boolean) {
@@ -432,6 +433,7 @@ object GlassLight {
     // white light per shape+focus, and a tint-free glow mask per shape+glow type: few entries, no thrash
     private val cache = HashMap<String, Bitmap>()
     private fun put(k: String, b: Bitmap): Bitmap { if (cache.size > 80) cache.clear(); cache[k] = b; return b }
+    private val empty: Bitmap by lazy { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
     private fun sdfOf(w: Int, h: Int, rad: Float): (Float, Float) -> Float {
         val cx = w / 2f; val cy = h / 2f; val bx = w / 2f - rad; val by = h / 2f - rad
         return { x, y ->
@@ -444,6 +446,7 @@ object GlassLight {
     fun light(w: Int, h: Int, rad: Float, s: Float, focus: Float): Bitmap {
         val key = "L$w,$h,$rad,$s,$focus"
         cache[key]?.let { return it }
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return empty   // a view measured absurdly large (seen on a TV box: 1.4 billion px) must not crash the launcher
         val px = IntArray(w * h); val sdf = sdfOf(w, h, rad)
         val bevel = 20f * s + rad * 0.4f
         val lx = -0.7f / 1.2207f; val ly = -1f / 1.2207f
@@ -472,6 +475,7 @@ object GlassLight {
     fun glow(w: Int, h: Int, rad: Float, type: Int): Bitmap {
         val key = "G$w,$h,$rad,$type"
         cache[key]?.let { return it }
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return empty   // a view measured absurdly large (seen on a TV box: 1.4 billion px) must not crash the launcher
         val px = IntArray(w * h); val sdf = sdfOf(w, h, rad)
         val ox = if (type == 0) w.toFloat() else 0f; val oy = if (type == 0) 0f else h / 2f
         val rr = if (type == 0) w * 1.15f else w * 0.75f
@@ -620,6 +624,7 @@ class Tile(ctx: Context, val kind: Kind, private val s: Float) : View(ctx) {
     }
 
     private fun doBake() {
+        if (width > 4096 || height > 4096) return
         if (width > 1 && height > 1) {   // prepare the light layers used while moving
             GlassLight.light(width, height, radius, s, 0f); GlassLight.light(width, height, radius, s, 1f)
             if (kind != Kind.CHIP && kind != Kind.BAR) GlassLight.glow(width, height, radius, if (kind == Kind.FAV) 0 else 1)
