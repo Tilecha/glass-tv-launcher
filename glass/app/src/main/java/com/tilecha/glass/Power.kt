@@ -26,6 +26,31 @@ object Power {
         override fun onReceive(c: Context, i: android.content.Intent) { kotlin.concurrent.thread { on(c) } }
     }
 
+    /**
+     * TV boxes: the remote's power key puts the box to sleep and the USB port of an air mouse dongle goes dead with it,
+     * so the air mouse cannot wake it. While the screen is off we hold the CPU awake (partial wake lock): the port stays
+     * powered and any air mouse key turns the screen back on. Not on CVTE TVs (their standby is the TV's own power state).
+     */
+    @Volatile private var wake: android.os.PowerManager.WakeLock? = null
+    private var awakeWatching = false
+    fun keepUsbAwake(ctx: Context) {
+        val app = ctx.applicationContext
+        if (awakeWatching) return
+        if (try { app.packageManager.getPackageInfo("com.cvte.tv.launcher.space", 0); true } catch (e: Exception) { false }) return
+        if (!app.getSharedPreferences("glass", Context.MODE_PRIVATE).getBoolean("wake_by_remote", true)) return
+        awakeWatching = true
+        val f = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply { addAction(android.content.Intent.ACTION_SCREEN_ON) }
+        app.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                if (i.action == android.content.Intent.ACTION_SCREEN_OFF) {
+                    if (wake?.isHeld != true) wake = (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                        .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "glass:remote").apply { setReferenceCounted(false); acquire(12 * 3600_000L) }
+                    android.util.Log.i("Glass", "screen off: holding the box awake for the air mouse")
+                } else { try { wake?.release() } catch (e: Exception) { }; wake = null }
+            }
+        }, f)
+    }
+
     fun off(ctx: Context): String {
         if (softOff) return "already off"
         softOff = true

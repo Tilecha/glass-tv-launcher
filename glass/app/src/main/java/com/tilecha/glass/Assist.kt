@@ -718,6 +718,7 @@ class GlassAccess : AccessibilityService() {
 
     override fun onServiceConnected() {
         inst = this; AiSession.init(this)
+        try { Power.keepUsbAwake(this) } catch (e: Exception) { }
         // key filtering only once we are really connected: a service that is switched on but never connected
         // (some TV boxes after a reboot) with this flag in its XML made the system hold the remote's keys
         try { serviceInfo = serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS } } catch (e: Exception) { }
@@ -732,6 +733,8 @@ class GlassAccess : AccessibilityService() {
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val p = e.packageName?.toString() ?: return
         val cls = e.className?.toString() ?: ""
+        // the system asks which home app to use (no default saved, e.g. after a reboot on TV boxes): Glass, "Always"
+        if (p == "android" && cls.contains("Resolver") && !Installer.isHome(this)) { ui.postDelayed({ pickGlassHome(0) }, 600); return }
         if (cls == AssistActivity::class.java.name || p == "com.android.systemui" || cls.startsWith("android.widget") || cls.startsWith("android.app.Dialog")) return
         if (p.contains("keyboard") || p.contains("inputmethod")) return
         // CVTE firmware turns Google Play services back on whenever the TV input is left ("cvte enable com.google.android.gms"): off again right after
@@ -747,6 +750,23 @@ class GlassAccess : AccessibilityService() {
             }
         } else oldAllowed = false
         lastPkg = p
+    }
+
+    private fun pickGlassHome(step: Int) {
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != "android") return
+        fun find(vararg t: String) = t.asSequence().flatMap { (root.findAccessibilityNodeInfosByText(it) ?: emptyList()).asSequence() }
+            .firstOrNull()?.let { n -> var x: AccessibilityNodeInfo? = n; while (x != null && !x.isClickable) x = x.parent; x }
+        val always = find("Всегда", "ВСЕГДА", "Always", "ALWAYS", "Завжди", "ЗАВЖДИ")
+        if (step == 0) {
+            val g = find("Glass") ?: return
+            g.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            android.util.Log.i("Glass", "home chooser: picked Glass")
+            ui.postDelayed({ pickGlassHome(1) }, 700)
+        } else if (always != null && always.isEnabled) {
+            always.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            android.util.Log.i("Glass", "home chooser: Always")
+        } else if (step < 4) ui.postDelayed({ pickGlassHome(step + 1) }, 500)
     }
 
     override fun onKeyEvent(e: KeyEvent): Boolean {
