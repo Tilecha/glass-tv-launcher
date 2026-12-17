@@ -778,6 +778,15 @@ class GlassAccess : AccessibilityService() {
         if (!watching) { watching = true; Shell.watchMicKey(applicationContext) { down -> ui.post { inst?.let { if (down) it.micDown() else it.micUp() } } } }
         // phone control must answer even when the launcher screen was never opened (after an update, a reboot into an app)
         try { if (getSystemService(android.os.UserManager::class.java).isUserUnlocked) { Remote.start(applicationContext); Help.check(applicationContext) } } catch (e: Exception) { }
+        // after an update or a restart of this service the stock launcher may already be on screen: no new window event comes, so check once
+        ui.postDelayed({ try {
+            val p = rootInActiveWindow?.packageName?.toString() ?: return@postDelayed
+            val glassMode = getSharedPreferences("glass", MODE_PRIVATE).getString("launcher_mode", "glass") != "stock"
+            if (glassMode && !oldAllowed && p in stockLaunchers(this)) {
+                android.util.Log.i("GlassAI", "stock launcher on screen at connect, back to Glass")
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            }
+        } catch (e: Exception) { } }, 2500)
     }
     override fun onDestroy() { if (inst === this) inst = null; hideBubble(); super.onDestroy() }
     override fun onInterrupt() {}
