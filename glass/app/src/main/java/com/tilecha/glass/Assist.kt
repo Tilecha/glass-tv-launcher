@@ -425,7 +425,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             "Opening an app is only the first step: if the user asked for something inside it (connect a VPN, find a film, turn a setting on), keep going with screen and click until it is actually done, and only then reply. If a system dialog asks for permission for what the user requested, accept it.\n" +
             "After an action reply with one short sentence. Otherwise answer briefly (1-3 sentences), plain text, no markdown or links, in the user's language (Russian, Ukrainian or English).\nLauncher settings you can change yourself: weather city (set_weather_city; it also sets the clock time zone), wallpaper (set_wallpaper). Never press the home key to go to the launcher: use open_app with package com.tilecha.glass or key home (it opens the launcher safely).\n" +
             "On screen now: $screen.\nInstalled apps (label: package): " + apps().joinToString("; ") { "${it.second}: ${it.first}" } +
-            mediaApps() + watchLog() + appTips() + "\nLive TV channels that work now (favourites first): " + channelNames() + "\nUse tv_channel only when the request clearly names one of these channels (or says канал / телеканал / эфир). Anything else (a blogger, show, song, film, YouTube channel, unknown word) goes to youtube_play or the matching app, never to a random TV channel."
+            mediaApps() + watchLog() + appTips() + recipes() + "\nLive TV channels that work now (favourites first): " + channelNames() + "\nUse tv_channel only when the request clearly names one of these channels (or says канал / телеканал / эфир). Anything else (a blogger, show, song, film, YouTube channel, unknown word) goes to youtube_play or the matching app, never to a random TV channel."
     }
 
     fun decls(): JSONArray {
@@ -467,7 +467,43 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
     private fun ok(msg: String = "done") = JSONObject().put("result", msg)
     private fun err(msg: String) = JSONObject().put("error", msg)
 
+    // the actions of this request since the last open_app: saved as the app's fast path when a film starts playing
+    private val trace = mutableListOf<String>(); private var tracePkg: String? = null
     fun call(name: String, a: JSONObject): JSONObject {
+        val r = call0(name, a)
+        if (!r.has("error")) when (name) {
+            "open_app" -> { trace.clear(); tracePkg = apps().firstOrNull { it.first == a.optString("package") }?.first ?: a.optString("package") }
+            "click" -> trace += "click: " + a.optString("text")
+            "key" -> trace += "key: " + a.optString("name")
+            "type_text" -> trace += (if (a.optBoolean("submit")) "submit: " else "type: ") + a.optString("text")
+        }
+        return r
+    }
+    private fun saveRecipe(title: String) {
+        val pkg = tracePkg ?: return
+        if (trace.size < 2) return
+        val typed = trace.filter { it.startsWith("type: ") || it.startsWith("submit: ") }.map { it.substringAfter(": ").trim().lowercase() }.filter { it.isNotEmpty() }
+        val steps = trace.map { l ->
+            val v = l.substringAfter(": ")
+            when {
+                l.startsWith("type: ") || l.startsWith("submit: ") -> l.substringBefore(": ") + ": {title}"
+                l.startsWith("click: ") && (typed.any { v.lowercase().contains(it) } || v.lowercase().contains(title.lowercase())) -> "click: {title}"
+                else -> l
+            }
+        }.fold(mutableListOf<String>()) { acc, l -> if (acc.lastOrNull() != l || l.startsWith("key")) acc += l; acc }.take(12)
+        val pr = AiSession.prefs(); val all = try { JSONObject(pr.getString("app_recipes", "{}")!!) } catch (e: Exception) { JSONObject() }
+        all.put(pkg, steps.joinToString("\n")); pr.edit().putString("app_recipes", all.toString()).apply()
+        android.util.Log.i("GlassAI", "fast path saved for $pkg: ${steps.joinToString(" | ")}")
+    }
+    private fun recipes(): String {
+        val all = try { JSONObject(AiSession.prefs().getString("app_recipes", "{}")!!) } catch (e: Exception) { return "" }
+        val inst = apps().map { it.first }.toSet()
+        val sb = StringBuilder()
+        for (k in all.keys()) if (k in inst) sb.append("\n").append(label(k)).append(" (").append(k).append("):\n").append(all.optString(k))
+        return if (sb.isEmpty()) "" else "\nFAST PATH: steps that played a title in these apps last time. Right after open_app run them as ONE do_steps call " +
+            "(put the requested title in place of {title}; a click on a season, episode or voice-over of the old title must be adapted or left out), then check the screen and continue only if needed:" + sb
+    }
+    private fun call0(name: String, a: JSONObject): JSONObject {
         if (!alive()) return err("cancelled: the user asked something new")
         return when (name) {
             "web_search" -> JSONObject().put("results", Gemini.webSearch(a.optString("query"), a.optBoolean("news")).ifEmpty { "nothing found" })
@@ -522,7 +558,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 if (installed("com.phlox.tvwebbrowser")) i.setPackage("com.phlox.tvwebbrowser")
                 start(i); ok()
             }
-            "remember_watch" -> rememberWatch(a)
+            "remember_watch" -> rememberWatch(a).also { if (!it.has("error")) try { saveRecipe(a.optString("title")) } catch (e: Exception) { } }
             "remember_app_tip" -> {
                 val pkg = a.optString("package").trim(); val tip = a.optString("tip").trim().take(200)
                 if (pkg.isEmpty() || tip.isEmpty()) return err("package and tip needed")
