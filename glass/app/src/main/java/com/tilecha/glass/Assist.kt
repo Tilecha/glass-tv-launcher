@@ -458,6 +458,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             .put(f("app_theme", "Switch the system dark/light theme for all apps.", Triple("dark", "boolean", "true = dark, false = light")))
             .put(f("remember_watch", "Remember what was just started playing, so later you can continue the series where the user is.", s("title", "title as the user calls it"), s("app", "app label"), s("season", "season number or empty"), s("episode", "episode number or empty"), s("voice", "the voice-over / translation that was chosen, or empty"), req = listOf("title", "app")))
             .put(f("set_weather_city", "Change the launcher weather city (any city in the world). Also moves the clock to its time zone.", s("city", "city name, any language")))
+            .put(f("scroll", "Scroll the list or page on screen (a long page, a web page inside an app: the player or more items are further down). Returns the new screen.", Triple("pages", "integer", "pages to scroll: positive = down, negative = up")))
             .put(f("seek", "Rewind or fast-forward the video playing now: by seconds (seconds, negative = back) or to a time (to, like 1:20:00 or 45:30 or 0:00).", Triple("seconds", "integer", "relative jump in seconds, e.g. 600 or -30"), s("to", "absolute time h:mm:ss or m:ss"), req = emptyList()))
             .put(f("set_quality_preference", "Remember the video quality to choose from now on (in every app).", s("quality", "max, 2160p, 1440p, 1080p, 720p, 480p or 360p")))
             .put(f("remember_app_tip", "Save a short note about how an app works, for next time (e.g. 'search is the magnifier in the left menu', 'seasons: dropdown under the title', 'voice-over = Audio & Subtitles in the player').", s("package", "app package"), s("tip", "one short sentence")))
@@ -572,6 +573,8 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 all.put(pkg, JSONArray(list.takeLast(6))); p.edit().putString("app_tips", all.toString()).apply()
                 ok("noted")
             }
+            "scroll" -> { val r = GlassAccess.inst?.scroll(a.optInt("pages", 1).let { if (it == 0) 1 else it }) ?: return err("screen reader service is off")
+                Thread.sleep(500); JSONObject().put("result", r).put("screen", GlassAccess.inst?.dump() ?: "") }
             "seek" -> {
                 leaveAndSettle()
                 val to = a.optString("to").trim().takeIf { it.isNotEmpty() }?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { acc, v -> acc * 60 + v }
@@ -1108,10 +1111,21 @@ class GlassAccess : AccessibilityService() {
         fun walk(x: AccessibilityNodeInfo?) { if (x == null) return; if (x.isScrollable) all.add(x); for (i in 0 until x.childCount) walk(x.getChild(i)) }
         appRoots().forEach { walk(it) }
         val r = android.graphics.Rect()
-        val b = all.maxByOrNull { it.getBoundsInScreen(r); r.width() * r.height() } ?: return "nothing scrollable"
+        val before = dump()
+        val b = all.maxByOrNull { it.getBoundsInScreen(r); r.width() * r.height() }
         val act = if (n > 0) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         var done = 0
-        repeat(kotlin.math.abs(n).coerceIn(1, 30)) { if (b.performAction(act)) { done++; Thread.sleep(250) } }
+        if (b != null) repeat(kotlin.math.abs(n).coerceIn(1, 30)) { if (b.performAction(act)) { done++; Thread.sleep(250) } }
+        Thread.sleep(300)
+        if (done == 0 || dump() == before) {
+            // the scroll action did nothing (web pages, some TV lists): swipe like a finger
+            val dm = resources.displayMetrics; val w = dm.widthPixels.toFloat(); val h = dm.heightPixels.toFloat()
+            repeat(kotlin.math.abs(n).coerceIn(1, 10)) {
+                if (n > 0) gesture(w / 2, h * 0.8f, w / 2, h * 0.25f, 350) else gesture(w / 2, h * 0.25f, w / 2, h * 0.8f, 350)
+                Thread.sleep(600)
+            }
+            return "swiped ${kotlin.math.abs(n)}"
+        }
         return "scrolled $done"
     }
 
