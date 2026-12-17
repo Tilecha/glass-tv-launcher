@@ -1155,7 +1155,18 @@ class GlassAccess : AccessibilityService() {
         val name = allText(b).take(80).ifEmpty { q }
         var c: AccessibilityNodeInfo? = b
         while (c != null && !c.isClickable) c = c.parent
-        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_FOCUS).let { c.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) return "clicked: $name"
+        val before = if (Shell.available(this)) null else dump()
+        if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_FOCUS).let { c.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) {
+            // without adb: TV menus often ignore an accessibility click (only focus moves). Nothing changed -> a real tap on it.
+            if (before != null) {
+                Thread.sleep(700)
+                val now = dump().replace("[focused]", ""); if (now == before.replace("[focused]", "")) {
+                    val rr = android.graphics.Rect(); c.getBoundsInScreen(rr)
+                    if (!rr.isEmpty) { gesture(rr.exactCenterX(), rr.exactCenterY(), null, null, 60); Thread.sleep(600); return "tapped: $name" }
+                }
+            }
+            return "clicked: $name"
+        }
         // TV apps often react only to the remote: move focus onto the item and press OK
         var f: AccessibilityNodeInfo? = b
         while (f != null && !f.isFocusable) f = f.parent
