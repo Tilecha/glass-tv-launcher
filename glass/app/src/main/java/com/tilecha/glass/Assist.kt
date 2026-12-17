@@ -980,6 +980,19 @@ class GlassAccess : AccessibilityService() {
         return if (done > 0) "moved ${if (fwd > 0) "forward" else "back"} about ${done * step} s ($done steps of $step s)" else "seek bar does not accept seeking"
     }
 
+    /** Scrolls the biggest scrollable view of the app on screen [n] pages (n < 0: back). */
+    fun scroll(n: Int): String {
+        val all = ArrayList<AccessibilityNodeInfo>()
+        fun walk(x: AccessibilityNodeInfo?) { if (x == null) return; if (x.isScrollable) all.add(x); for (i in 0 until x.childCount) walk(x.getChild(i)) }
+        appRoots().forEach { walk(it) }
+        val r = android.graphics.Rect()
+        val b = all.maxByOrNull { it.getBoundsInScreen(r); r.width() * r.height() } ?: return "nothing scrollable"
+        val act = if (n > 0) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        var done = 0
+        repeat(kotlin.math.abs(n).coerceIn(1, 30)) { if (b.performAction(act)) { done++; Thread.sleep(250) } }
+        return "scrolled $done"
+    }
+
     fun dump(): String {
         val roots = appRoots(); val root = roots.firstOrNull() ?: return "no window"
         val sb = StringBuilder("App: ${root.packageName}\n"); var n = 0

@@ -142,6 +142,13 @@ object Help {
                 GlassAccess.inst?.gesture((m.optDouble("x") * dm.widthPixels).toFloat(), (m.optDouble("y") * dm.heightPixels).toFloat(), null, null, if (m.optBoolean("long")) 700 else 60)
                 JSONObject().put("result", if (GlassAccess.inst != null) "tapped" else "accessibility service is off")
             }
+            "swipe" -> {   // x, y -> x2, y2: fractions of the screen
+                val dm = android.util.DisplayMetrics(); @Suppress("DEPRECATION") (ctx.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(dm)
+                GlassAccess.inst?.gesture((m.optDouble("x") * dm.widthPixels).toFloat(), (m.optDouble("y") * dm.heightPixels).toFloat(),
+                    (m.optDouble("x2") * dm.widthPixels).toFloat(), (m.optDouble("y2") * dm.heightPixels).toFloat(), m.optLong("ms", 300))
+                JSONObject().put("result", if (GlassAccess.inst != null) "swiped" else "accessibility service is off")
+            }
+            "scroll" -> JSONObject().put("result", GlassAccess.inst?.scroll(m.optInt("n", 1)) ?: "accessibility service is off")   // n > 0 down, < 0 up
             "intent" -> {
                 val i = Intent()
                 m.optString("action").takeIf { it.isNotEmpty() }?.let { i.action = it }
