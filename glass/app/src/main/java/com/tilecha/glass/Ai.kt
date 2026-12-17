@@ -69,9 +69,14 @@ object Gemini {
                 .put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
             try {
                 val t0 = System.currentTimeMillis()
-                val r = JSONObject(post("$BASE/models/$m:generateContent?key=$key", b.toString(), if ("lite" in m) 12000 else 15000))
-                android.util.Log.i("GlassAI", "$m ${System.currentTimeMillis() - t0} ms, in ${b.toString().length} chars")
-                p.edit().putString("ai_model", m).remove("skip_$m").apply(); return r
+                // pass 0: a lite model gets 7 s (normally ~1 s); slower means its free queue is full, another model is faster
+                val r = JSONObject(post("$BASE/models/$m:generateContent?key=$key", b.toString(), if (pass == 0 && "lite" in m) 7000 else if ("lite" in m) 12000 else 15000))
+                val ms = System.currentTimeMillis() - t0
+                android.util.Log.i("GlassAI", "$m $ms ms, in ${b.toString().length} chars")
+                val e = p.edit().putString("ai_model", m).remove("skip_$m")
+                // answered, but slowly: the next steps go to another model for 5 min (a film takes 10-20 steps)
+                if (ms > 4000 && models.any { it != m && System.currentTimeMillis() >= p.getLong("skip_$it", 0) }) e.putLong("skip_$m", now + 5 * 60_000L)
+                e.apply(); return r
             } catch (e: java.net.SocketTimeoutException) {
                 android.util.Log.w("GlassAI", "$m timed out, skipping it for 10 min")
                 last = e; p.edit().putLong("skip_$m", now + 10 * 60_000L).apply()
