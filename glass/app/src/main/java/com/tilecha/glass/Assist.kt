@@ -196,31 +196,37 @@ object AiSession {
     private fun say(text: String, id: Int) {
         when (prefs().getInt("ai_voice", 1)) {
             0 -> return
-            2 -> thread {
+            2 -> geminiSay(text, id, true)
+            else -> localSay(text, id)
+        }
+    }
+    private fun geminiSay(text: String, id: Int, fallback: Boolean) {
+            thread {
                 val pcm = try { Gemini.speak(prefs(), key(), text) } catch (e: Exception) { null }
                 ui.post {
                     if (job.get() != id) return@post
-                    if (pcm == null) { localSay(text); return@post }
+                    if (pcm == null) { if (fallback) localSay(text, -1); return@post }
                     stopVoice()
                     val t = android.media.AudioTrack(AudioManager.STREAM_MUSIC, 24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, pcm.size, android.media.AudioTrack.MODE_STATIC)
                     t.write(pcm, 0, pcm.size); t.play(); track = t
                 }
             }
-            else -> localSay(text)
-        }
     }
-    private fun localSay(text: String) {
-        val t = tts ?: return
-        if (!ttsReady) { ui.postDelayed({ if (ttsReady) localSay(text) }, 1500); return }
+    /** The device voice; [id] >= 0: when the device has no voice for the language (TV boxes without Russian), Gemini speaks. */
+    private fun localSay(text: String, id: Int = -1) {
+        val t = tts ?: run { if (id >= 0) geminiSay(text, id, false); return }
+        if (!ttsReady) { ui.postDelayed({ if (ttsReady) localSay(text, id) else if (id >= 0) geminiSay(text, id, false) }, 1500); return }
         val cyr = Regex("[а-яёіїєґА-ЯЁІЇЄҐ]").containsMatchIn(text)
         val uk = Regex("[іїєґІЇЄҐ]").containsMatchIn(text) || (lang() == "uk" && !Regex("[ыэъЫЭЪ]").containsMatchIn(text))
         val code = if (!cyr) "en" else if (uk) "uk" else "ru"
         // the voice picked in settings for this language (pref tts_voice_<lang>), otherwise the engine's default for it
         val want = prefs().getString("tts_voice_$code", null)
         val v = want?.let { n -> try { t.voices?.firstOrNull { it.name == n } } catch (e: Exception) { null } }
-        if (v != null) t.voice = v
-        else t.language = when (code) { "uk" -> java.util.Locale("uk", "UA"); "en" -> java.util.Locale.US; else -> java.util.Locale("ru", "RU") }
-        t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ai")
+        val loc = when (code) { "uk" -> java.util.Locale("uk", "UA"); "en" -> java.util.Locale.US; else -> java.util.Locale("ru", "RU") }
+        val has = v != null || try { t.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE && !(t.voices ?: emptySet()).none { it.locale.language == loc.language && !it.isNetworkConnectionRequired && "notInstalled" !in it.features } } catch (e: Exception) { false }
+        if (!has && id >= 0) { android.util.Log.i("GlassAI", "tts: no device voice for $code, Gemini speaks"); geminiSay(text, id, false); return }
+        if (v != null) t.voice = v else t.language = loc
+        if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ai") == TextToSpeech.ERROR && id >= 0) geminiSay(text, id, false)
     }
     /** Installed voices for Russian, Ukrainian and English: (language code, voice name). */
     fun voices(): List<Pair<String, String>> = try {
@@ -266,8 +272,15 @@ class AssistActivity : Activity(), AiSession.Panel {
         val a = i?.action
         val voice = a != null && a != Intent.ACTION_MAIN
         if (voice && GlassAccess.inst?.inHold() == true) return   // already recording since the press
+        if (voice) {
+            // a held mic key on some remotes (X96 and others) repeats the firmware's voice intent several times a second:
+            // repeats are the same press, not "stop"; a real second press comes after a pause
+            val now = System.currentTimeMillis(); val gap = now - lastVoiceIntent; lastVoiceIntent = now
+            if (AiSession.listening && gap < 1500) return
+        }
         if (i?.getBooleanExtra("listen", false) == true || voice) AiSession.mic()
     }
+    companion object { @Volatile private var lastVoiceIntent = 0L }
     override fun onResume() { super.onResume(); AiSession.panel = this; panel.render() }
     override fun onStop() {
         super.onStop()
