@@ -1186,12 +1186,19 @@ class MainActivity : Activity() {
             Settings.Secure.putString(contentResolver, k, cur.split(':').filterNot { it.startsWith("$packageName/") }.joinToString(":"))
             Thread.sleep(800); Settings.Secure.putString(contentResolver, k, cur)
             android.util.Log.i("Glass", "accessibility service re-enabled")
+        } catch (e: SecurityException) {
+            // no right to switch it ourselves (no adb on this device): ask once per start, one button to the screen
+            if (!askedAccess) { askedAccess = true; ui.post { if (hasWindowFocus()) dlg.menu(L("Система отключила службу Glass (пульт, ИИ, помощь). Включи её: Glass → Выключить → Включить",
+                "Система вимкнула службу Glass (пульт, ШІ, допомога). Увімкни її: Glass → Вимкнути → Увімкнути"),
+                listOf(L("Открыть спец. возможности", "Відкрити спец. можливості"), L("Не сейчас", "Не зараз"))) { k ->
+                if (k == 0) try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (x: Exception) { } } } }
         } catch (e: Exception) { } } }, 6000)
         thread { KeepOff.enforce(this) }
         // came back from a system screen opened from the launcher settings: back to those settings
         if (backToSettings >= 0) { val w = backToSettings; backToSettings = -1; ui.postDelayed({ openSettings(w) }, 150) }
     }
 
+    private var askedAccess = false
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         if (!::prefs.isInitialized) return

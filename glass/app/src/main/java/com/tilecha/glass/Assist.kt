@@ -718,6 +718,9 @@ class GlassAccess : AccessibilityService() {
 
     override fun onServiceConnected() {
         inst = this; AiSession.init(this)
+        // key filtering only once we are really connected: a service that is switched on but never connected
+        // (some TV boxes after a reboot) with this flag in its XML made the system hold the remote's keys
+        try { serviceInfo = serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS } } catch (e: Exception) { }
         if (!watching) { watching = true; Shell.watchMicKey(applicationContext) { down -> ui.post { inst?.let { if (down) it.micDown() else it.micUp() } } } }
         // phone control must answer even when the launcher screen was never opened (after an update, a reboot into an app)
         try { if (getSystemService(android.os.UserManager::class.java).isUserUnlocked) { Remote.start(applicationContext); Help.check(applicationContext) } } catch (e: Exception) { }
