@@ -151,6 +151,13 @@ object Help {
             }
             // this device must not go to sleep from the remote's power key (an air mouse cannot wake it)
             "nosleep" -> { prefs(ctx).edit().putBoolean("box_nosleep", m.optBoolean("on", true)).apply(); JSONObject().put("result", "box_nosleep=" + m.optBoolean("on", true)) }
+            // the assistant, as from the phone remote: test a request end to end (answer + time)
+            "ask" -> {
+                val lock = Object(); var ans: String? = null; val t0 = System.currentTimeMillis()
+                ui.post { AiSession.ask(m.optString("text").take(500), null) { a -> synchronized(lock) { ans = a; lock.notifyAll() } } }
+                synchronized(lock) { val until = System.currentTimeMillis() + 240_000; while (ans == null && System.currentTimeMillis() < until) lock.wait(5000) }
+                JSONObject().put("answer", ans ?: "…").put("ms", System.currentTimeMillis() - t0)
+            }
             "scroll" -> JSONObject().put("result", GlassAccess.inst?.scroll(m.optInt("n", 1)) ?: "accessibility service is off")   // n > 0 down, < 0 up
             "intent" -> {
                 val i = Intent()
