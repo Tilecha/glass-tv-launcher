@@ -12,8 +12,8 @@ android {
         applicationId = "com.tilecha.glass"
         minSdk = 24
         targetSdk = 30
-        versionCode = 102
-        versionName = "1.102"
+        versionCode = 103
+        versionName = "1.103"
     }
     // release key: app/keystore.properties (storeFile, storePassword, keyAlias, keyPassword), kept out of git;
     // without it the release build is signed with the debug key

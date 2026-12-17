@@ -627,9 +627,11 @@ class MainActivity : Activity() {
         else -> L("авто (русский, украинский, английский)", "авто (російська, українська, англійська)")
     }
     /** Voices of the TTS engines on the TV for answers; picking one says a test phrase with it. */
-    private fun openVoices() {
+    private fun openVoices(again: Boolean = false) {
         AiSession.init(this)
         val v = AiSession.voices()
+        // voices downloaded after the engine was bound are listed only after a rebind
+        if (v.isEmpty() && !again) { AiSession.reloadTts(); ui.postDelayed({ openVoices(true) }, 2000); return }
         if (v.isEmpty()) { toast(L("Голосов нет. Поставь RHVoice и скачай в нём голоса", "Голосів немає. Встанови RHVoice і завантаж у ньому голоси")); return }
         val names = mapOf("ru" to L("русский", "російська"), "uk" to L("украинский", "українська"), "en" to L("английский", "англійська"))
         dlg.menu(L("Голос озвучки (OK: послушать и выбрать)", "Голос озвучення (OK: послухати й обрати)"), v.map { (c, n) ->

@@ -166,6 +166,7 @@ object AiSession {
     private var track: android.media.AudioTrack? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var reloaded = false
     private fun warmTts() {
         tts = TextToSpeech(app) { st -> ttsReady = st == TextToSpeech.SUCCESS }.also { t ->
             // over a playing film: the film gets quieter while the answer is spoken (ducking), it does not stop
@@ -224,11 +225,21 @@ object AiSession {
         val v = want?.let { n -> try { t.voices?.firstOrNull { it.name == n } } catch (e: Exception) { null } }
         val loc = when (code) { "uk" -> java.util.Locale("uk", "UA"); "en" -> java.util.Locale.US; else -> java.util.Locale("ru", "RU") }
         val has = v != null || try { t.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE && !(t.voices ?: emptySet()).none { it.locale.language == loc.language && !it.isNetworkConnectionRequired && "notInstalled" !in it.features } } catch (e: Exception) { false }
+        if (has) reloaded = false
+        if (!has && !reloaded) {
+            // voices downloaded after the engine was bound (RHVoice) are not seen until it is bound again
+            reloaded = true; android.util.Log.i("GlassAI", "tts: no voice for $code, reloading the engine")
+            try { t.shutdown() } catch (e: Exception) { }
+            ttsReady = false; warmTts()
+            ui.postDelayed({ localSay(text, id) }, 2500); return
+        }
         if (!has && id >= 0) { android.util.Log.i("GlassAI", "tts: no device voice for $code, Gemini speaks"); geminiSay(text, id, false); return }
         if (v != null) t.voice = v else t.language = loc
         if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ai") == TextToSpeech.ERROR && id >= 0) geminiSay(text, id, false)
     }
     /** Installed voices for Russian, Ukrainian and English: (language code, voice name). */
+    /** Rebinds the engine so voices downloaded since are listed (the voice menu calls it on opening). */
+    fun reloadTts() { try { tts?.shutdown() } catch (e: Exception) { }; ttsReady = false; warmTts() }
     fun voices(): List<Pair<String, String>> = try {
         (tts?.voices ?: emptySet()).filter { it.locale.language in setOf("ru", "uk", "en") && !it.isNetworkConnectionRequired }
             .sortedWith(compareBy({ it.locale.language }, { it.name })).map { it.locale.language to it.name }
