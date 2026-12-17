@@ -148,6 +148,8 @@ object Help {
                     (m.optDouble("x2") * dm.widthPixels).toFloat(), (m.optDouble("y2") * dm.heightPixels).toFloat(), m.optLong("ms", 300))
                 JSONObject().put("result", if (GlassAccess.inst != null) "swiped" else "accessibility service is off")
             }
+            // this device must not go to sleep from the remote's power key (an air mouse cannot wake it)
+            "nosleep" -> { prefs(ctx).edit().putBoolean("box_nosleep", m.optBoolean("on", true)).apply(); JSONObject().put("result", "box_nosleep=" + m.optBoolean("on", true)) }
             "scroll" -> JSONObject().put("result", GlassAccess.inst?.scroll(m.optInt("n", 1)) ?: "accessibility service is off")   // n > 0 down, < 0 up
             "intent" -> {
                 val i = Intent()

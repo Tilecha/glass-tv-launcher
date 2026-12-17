@@ -44,7 +44,8 @@ object Power {
         app.registerReceiver(object : android.content.BroadcastReceiver() {
             override fun onReceive(c: Context, i: android.content.Intent) {
                 if (i.action == "android.intent.action.HDMI_PLUGGED") { if (!i.getBooleanExtra("state", true)) hdmiOffAt = System.currentTimeMillis(); return }
-                if (i.action == android.content.Intent.ACTION_SCREEN_OFF && !softOff && System.currentTimeMillis() - hdmiOffAt > 10_000) {
+                if (i.action == android.content.Intent.ACTION_SCREEN_OFF && !softOff && System.currentTimeMillis() - hdmiOffAt > 10_000
+                    && app.getSharedPreferences("glass", Context.MODE_PRIVATE).getBoolean("box_nosleep", false)) {
                     // the box is not to be switched off from the air mouse (it could not be woken again): the user switches the TV off.
                     // Screen back on at once. Not when the TV itself went away (HDMI unplugged / TV off), so the TV is not turned back on.
                     android.util.Log.i("Glass", "box went to sleep: waking it again (the TV is what gets switched off)")
