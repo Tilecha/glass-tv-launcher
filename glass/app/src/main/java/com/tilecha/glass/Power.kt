@@ -33,15 +33,25 @@ object Power {
      */
     @Volatile private var wake: android.os.PowerManager.WakeLock? = null
     private var awakeWatching = false
+    @Volatile private var hdmiOffAt = 0L
     @Synchronized fun keepUsbAwake(ctx: Context) {
         val app = ctx.applicationContext
         if (awakeWatching) return
         if (try { app.packageManager.getPackageInfo("com.cvte.tv.launcher.space", 0); true } catch (e: Exception) { false }) return
         if (!app.getSharedPreferences("glass", Context.MODE_PRIVATE).getBoolean("wake_by_remote", true)) return
         awakeWatching = true
-        val f = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply { addAction(android.content.Intent.ACTION_SCREEN_ON) }
+        val f = android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF).apply { addAction(android.content.Intent.ACTION_SCREEN_ON); addAction("android.intent.action.HDMI_PLUGGED") }
         app.registerReceiver(object : android.content.BroadcastReceiver() {
             override fun onReceive(c: Context, i: android.content.Intent) {
+                if (i.action == "android.intent.action.HDMI_PLUGGED") { if (!i.getBooleanExtra("state", true)) hdmiOffAt = System.currentTimeMillis(); return }
+                if (i.action == android.content.Intent.ACTION_SCREEN_OFF && !softOff && System.currentTimeMillis() - hdmiOffAt > 10_000) {
+                    // the box is not to be switched off from the air mouse (it could not be woken again): the user switches the TV off.
+                    // Screen back on at once. Not when the TV itself went away (HDMI unplugged / TV off), so the TV is not turned back on.
+                    android.util.Log.i("Glass", "box went to sleep: waking it again (the TV is what gets switched off)")
+                    @Suppress("DEPRECATION") (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                        .newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or android.os.PowerManager.ON_AFTER_RELEASE, "glass:nosleep")
+                        .acquire(1500)
+                }
                 if (i.action == android.content.Intent.ACTION_SCREEN_OFF) {
                     if (wake?.isHeld != true) wake = (app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
                         .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "glass:remote").apply { setReferenceCounted(false); acquire(12 * 3600_000L) }
