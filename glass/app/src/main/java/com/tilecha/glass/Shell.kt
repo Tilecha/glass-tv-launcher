@@ -83,6 +83,7 @@ object Shell {
      */
     fun watchMicKey(ctx: Context, onKey: (down: Boolean) -> Unit) {
         Thread({
+            var fails = 0
             while (true) {
                 try {
                     Dadb.create("127.0.0.1", 5555, keys(ctx)).use { d ->
@@ -96,8 +97,10 @@ object Shell {
                             }
                         }
                     }
-                } catch (e: Throwable) { android.util.Log.w("Glass", "mic key watch: ${e.message}") }
-                Thread.sleep(5000)
+                    fails = 0
+                } catch (e: Throwable) { if (fails < 3) android.util.Log.w("Glass", "mic key watch: ${e.message}"); fails++ }
+                // no adbd on this device (TV boxes): knock rarely, every try costs a connection
+                Thread.sleep(if (fails < 3) 5000L else 300_000L)
             }
         }, "mic-key").apply { isDaemon = true }.start()
     }

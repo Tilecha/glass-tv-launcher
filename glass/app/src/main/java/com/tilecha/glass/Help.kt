@@ -125,7 +125,8 @@ object Help {
         val tools = AgentTools(ctx) { true }
         val sh = Shell.available(ctx)
         return when (m.optString("cmd")) {
-            "info" -> JSONObject().put("dev", devId(ctx)).put("name", Remote.tvName(ctx)).put("model", "${Build.MANUFACTURER} ${Build.MODEL}").put("device", Build.DEVICE).put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
+            "info" -> JSONObject().put("threads", Thread.getAllStackTraces().keys.groupingBy { it.name.replace(Regex("\\d+"), "#") }.eachCount().entries.sortedByDescending { it.value }.take(12).joinToString { "${it.key}=${it.value}" })
+                .put("dev", devId(ctx)).put("name", Remote.tvName(ctx)).put("model", "${Build.MANUFACTURER} ${Build.MODEL}").put("device", Build.DEVICE).put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
                 .put("abi", Build.SUPPORTED_ABIS.joinToString()).put("glass", Updater.current(ctx)).put("time", java.util.Date().toString()).put("clock_wrong", Net.clockWrong())
                 .put("adb", sh).put("home_is_glass", Installer.isHome(ctx)).put("access_on", Installer.accessOn(ctx)).put("access_running", GlassAccess.inst != null)
                 .put("foreground", GlassAccess.inst?.foreground() ?: "").put("free_mb", Installer.freeBytes(ctx) shr 20).put("ram_mb", Installer.ramMb(ctx))
