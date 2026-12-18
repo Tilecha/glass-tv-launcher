@@ -60,6 +60,12 @@ object Shell {
 
     /** Installs an APK file of ours (pushed over the adb link, then pm install). Returns null on success, else the error. */
     fun available(ctx: Context) = run(ctx, "echo ok")?.contains("ok") == true
+    /** Like [available], but never waits longer than [ms]: on some boxes the local adb link hangs (auth pending, half-open port). */
+    fun availableWithin(ctx: Context, ms: Long): Boolean {
+        val q = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        kotlin.concurrent.thread(isDaemon = true) { q.add(try { available(ctx) } catch (e: Throwable) { false }) }
+        return q.poll(ms, java.util.concurrent.TimeUnit.MILLISECONDS) ?: false.also { android.util.Log.i("Glass", "shell: no answer in $ms ms") }
+    }
 
     @Synchronized fun install(ctx: Context, f: File): String? {
         repeat(2) {

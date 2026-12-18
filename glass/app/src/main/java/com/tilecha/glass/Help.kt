@@ -91,7 +91,7 @@ object Help {
 
     private fun readUsb(ctx: Context): Pair<String, String>? {
         // with the device's own adb the shell reads any file; else the app reads the folder (text up to Android 10, the QR picture always)
-        if (Shell.available(ctx)) Installer.usbDir(ctx)?.let { d -> parse(Shell.run(ctx, "cat '$d/help.txt' 2>/dev/null").orEmpty())?.let { return it } }
+        if (Shell.availableWithin(ctx, 4000)) Installer.usbDir(ctx)?.let { d -> parse(Shell.run(ctx, "cat '$d/help.txt' 2>/dev/null").orEmpty())?.let { return it } }
         val dir = Installer.usbDirApp() ?: return null
         try { parse(File(dir, "help.txt").readText())?.let { return it } } catch (e: Exception) { }
         val png = File(dir, "help.png")
@@ -129,7 +129,7 @@ object Help {
 
     private fun handle(ctx: Context, m: JSONObject): JSONObject {
         val tools = AgentTools(ctx) { true }
-        val sh = Shell.available(ctx)
+        val sh = Shell.availableWithin(ctx, 4000)
         return when (m.optString("cmd")) {
             "info" -> JSONObject().put("threads", Thread.getAllStackTraces().keys.groupingBy { it.name.replace(Regex("\\d+"), "#") }.eachCount().entries.sortedByDescending { it.value }.take(12).joinToString { "${it.key}=${it.value}" })
                 .put("dev", devId(ctx)).put("name", Remote.tvName(ctx)).put("model", "${Build.MANUFACTURER} ${Build.MODEL}").put("device", Build.DEVICE).put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
@@ -261,7 +261,7 @@ object Help {
             ui.post { a.screenshot { b -> bmp = b; l.countDown() } }
             l.await(6, java.util.concurrent.TimeUnit.SECONDS)
         }
-        if (bmp == null && Shell.available(ctx)) {
+        if (bmp == null && Shell.availableWithin(ctx, 4000)) {
             val b64 = Shell.run(ctx, "screencap -p | base64 -w 0 2>/dev/null || screencap -p | base64").orEmpty().replace("\n", "")
             if (b64.length > 100) try { val raw = Base64.decode(b64, Base64.DEFAULT); bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) } catch (e: Exception) { }
         }
