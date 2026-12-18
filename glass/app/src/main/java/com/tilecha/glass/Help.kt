@@ -53,8 +53,9 @@ object Help {
             sync(app)   // the channel first: reading the stick may be slow (or hang on a box without adb)
             try { readUsb(app)?.let { (t, k) ->
                 val p = prefs(app)
-                // a new key, or the same stick again after help ran out: on for a day
-                if (p.getString("help_topic", null) != t || p.getString("help_key", null) != k || !active(app)) {
+                // only a new key turns help on. The same stick left in the TV must not: the user turned help off or its day ran out
+                // (then it is turned on by hand in the launcher settings)
+                if (p.getString("help_topic", null) != t || p.getString("help_key", null) != k) {
                     p.edit().putString("help_topic", t).putString("help_key", k).putLong("help_until", System.currentTimeMillis() + DAY).apply()
                     android.util.Log.i("Glass", "help: key taken from the stick")
                 }

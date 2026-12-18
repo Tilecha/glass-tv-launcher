@@ -255,15 +255,16 @@ object Gemini {
         if (!text.isNullOrBlank()) p1.put(JSONObject().put("text", text))
         c.put(JSONObject().put("role", "user").put("parts", p1))
         var lastText = ""
-        var lastSig = ""; var repeats = 0
-        for (step in 0 until 30) {   // operating an app by its screen takes many small steps (search, title, season, episode, voice-over...)
+        val seen = HashMap<String, Int>(); var outOfRounds = false
+        for (step in 0 until 45) {   // operating an app by its screen takes many small steps (search, title, season, episode, voice-over...)
             if (!alive()) return ""
             // the last round has no tools: the model must answer with what it has
             val body = JSONObject().put("contents", c).put("generationConfig", JSONObject().put("temperature", 0.4).put("maxOutputTokens", 900))
             body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", tools)))
-            if (step < 19) body.put("system_instruction", sysPart(sys))
+            if (step < 44) body.put("system_instruction", sysPart(sys))
             else body.put("system_instruction", sysPart("$sys\nNo more functions now: answer the user from what you already found."))
                 .put("toolConfig", JSONObject().put("functionCallingConfig", JSONObject().put("mode", "NONE")))
+            if (step == 44) outOfRounds = true
             val r = gen(p, key, body)
             val content = r.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content") ?: break
             lastText = text(r)
@@ -279,15 +280,19 @@ object Gemini {
                 android.util.Log.i("GlassAI", "tool $name ${fc.optJSONObject("args")} -> ${res.toString().take(300)}")
                 // the same action with the same outcome again and again (pressing up on a stuck screen): tell the model to change tactics
                 val sig = name + fc.optJSONObject("args") + res.optString("screen").hashCode()
-                repeats = if (sig == lastSig) repeats + 1 else 0; lastSig = sig
-                if (repeats >= 2) res.put("note", "This did nothing, the screen is the same as before. Do not repeat it. Try something else: click an item by its text (a dropdown opens a popup list shown on top), key ok on the focused item, scroll the other way, or go back and take another path.")
+                val times = (seen[sig] ?: 0) + 1; seen[sig] = times   // counts loops too (down, up, down, up...), not only the same key in a row
+                if (times >= 3) res.put("note", "You are going in circles. In a season list that does not have the needed season, open the voice-over list and pick another voice-over. This did nothing, the screen is the same as before. Do not repeat it. Try something else: click an item by its text (a dropdown opens a popup list shown on top), key ok on the focused item, scroll the other way, or go back and take another path.")
                 val fr = JSONObject().put("name", name).put("response", res)
                 if (fc.has("id")) fr.put("id", fc.getString("id"))
                 resp.put(JSONObject().put("functionResponse", fr))
             }
             c.put(JSONObject().put("role", "user").put("parts", resp))
         }
-        if (lastText.isBlank()) lastText = "Готово."
+        if (lastText.isBlank()) lastText = if (!outOfRounds) "Готово." else when (p.getString("lang", "ru")) {
+            "uk" -> "Не вдалося довести до кінця. Подивіться, що на екрані, або скажіть точніше."
+            "en" -> "I could not finish this. Check the screen or say it more precisely."
+            else -> "Не получилось довести до конца. Посмотри, что на экране, или скажи точнее."
+        }
         return lastText.replace("**", "").replace(Regex("\\s?\\[\\d+(,\\s*\\d+)*]"), "").trim()
     }
 

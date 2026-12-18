@@ -413,6 +413,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             "WATCHING (films, series, anime, streams): do NOT web_search first, go straight to the app (web_search only if the app finds nothing, to get the exact title); pick the app by the rules below, open_app, then app_search if has_search, otherwise its search button/field (click, type_text with submit), open the best matching title, and KEEP GOING until the video is actually playing: a title page, a season picker, an episode list, a voice-over/translation/player/server/quality chooser are NOT the end, press through them (click the play/watch/Смотреть button, the season, the episode, the first voice-over, in a quality chooser the quality from the QUALITY rule). If a key press is not available, click the visible item by its text instead. Search for the title exactly as the user said it, every word («1+1 дома» is not «1+1»). If the film app cannot be operated (its search does not open), do NOT play the film from YouTube or another source instead: tell the user what failed. Pages open slowly on weak TV boxes: if a click on a title looked like it did nothing, call screen once before anything else, and never press back or search again while you may already be on the title page. Check the screen after each step; stop only when the screen is a player (no lists, playback controls or an empty screen with time). Never reply before that, unless the title truly does not exist in the app. " +
             "Seasons: in many apps (Anixart and other anime apps especially) every season or part is a SEPARATE title with its own name. Use your knowledge of the franchise to find which title is the asked season (e.g. Наруто season 2 = «Наруто: Ураганные хроники» / Naruto Shippuden; Атака титанов season 4 = «Атака титанов: Финал»; Ван-Пис is one long title) and search that title; if unsure, open the franchise's titles in the search results and compare by year and episode count. In apps with one page per series (HDrezka, Netflix...), choose the season in its season tab/list/dropdown, then the episode. In HDrezka-like apps the season list depends on the chosen voice-over (озвучка / перевод): if the wanted season is missing, open the voice-over list and pick another one (try the big ones first: LostFilm, HDrezka Studio, Кубик в Кубе, NewStudio, Пифагор, Дубляж, Оригинал), then open the season list again; repeat until the season is there. Clicking a dropdown (e.g. \"Сезон 9\") opens its list, then click the wanted item in it. " +
             "Episode lists: find the episode by its text (\"Серия 5\" / \"5 серия\" / \"Эпизод 5\" / just 5); if not visible, scroll with key down/right and look again. " +
+            "On a title page start with its play button (Смотреть / Watch / Play, usually at the top): it starts the film or opens the choice of voice-over, season and episode. A list of episodes with release dates further down is only a schedule, its rows (the eye icon = mark as watched) do NOT play anything: never click them. If a page shows only the side menu, it is still loading: call screen again, do not scroll. The seasons shown after choosing a voice-over are ALL it has: if the needed one is not there, do not open the other seasons and do not scroll, go straight to the next voice-over you have not tried yet (older series: NovaFilm, LostFilm, Fox, dubbed versions). When the player has opened, the job is done: remember_watch and answer. If the play button is not listed, press key up until it appears. " +
             "Continue watching: when the user names a series/anime without an episode (or says продолжи / дальше / следующую), play the episode that is next in the queue: if the app shows where the user stopped (Продолжить, a watched mark, a progress bar, История), use that; otherwise take the watch log below and play the episode after the last one logged (same season), or episode 1 if it is not in the log. Say which season and episode you started. " +
             "After a film/episode starts playing, call remember_watch with the title as the user knows it, the app label, season, episode and the voice-over you chose. Voice-over: if the user names one (\"в LostFilm\", \"с озвучкой Кубик в Кубе\", \"в оригинале\"), use it and remember it: from then on it is the main one for that title (and the default for new titles in that app); otherwise, for a title in the watch log use the same voice-over again; for a new title in an app use the voice-over most used in that app in the log; only if neither fits take the first one that has the needed season. " +
             "APPS: everything works in ANY installed app (the user may add Netflix, Prime Video, Disney+, Megogo, Sweet.tv, Kyivstar TV, Kinopoisk, Okko, Apple TV, Max, Plex, Kodi, music, sport, news apps...), not only the ones named here. Common patterns: a profile picker on start (\"Кто смотрит?\", \"Who's watching?\"): pick the profile the user named, else the first one that is not Kids/Дети. Search: an icon or item Поиск/Search (often in a left menu); if the app opens its own on-screen keyboard instead of a text field, click its letters one by one or use the field when one appears. Series pages: a season dropdown or tabs (Сезон 2 / Season 2), then the episode list. Voice-over or language in apps like Netflix is the audio track: in the player open «Аудио и субтитры» / «Audio & Subtitles» / the speech-bubble icon and choose the language or dub there; subtitles in the same menu. Many paid services pick the quality by themselves and have no quality menu: then skip the quality step. Music apps: search, then the song/artist/playlist, then play. File players (VLC...): browse folders, then the file. For an app you have not used before: read the screen, find search and menus like a person would; when you learn something about an app that is not obvious (where search is, how seasons/voice-over/quality are switched, which profile, what to press to start), call remember_app_tip so next time you go straight there. Your notes about apps are below; trust them. " +
@@ -1089,7 +1090,18 @@ class GlassAccess : AccessibilityService() {
     fun gesture(x1: Float, y1: Float, x2: Float?, y2: Float?, ms: Long) {
         val path = android.graphics.Path().apply { moveTo(x1, y1); lineTo(x2 ?: x1, y2 ?: y1) }
         val g = android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, ms.coerceAtLeast(1))).build()
-        ui.post { try { dispatchGesture(g, null, null) } catch (e: Exception) { } }
+        // some firmwares cancel or refuse accessibility gestures: the same touch through the TV's own adb then
+        fun viaShell(why: String) {
+            android.util.Log.i("GlassAI", "gesture $why, using adb")
+            kotlin.concurrent.thread { Shell.run(this, "input swipe ${x1.toInt()} ${y1.toInt()} ${(x2 ?: x1).toInt()} ${(y2 ?: y1).toInt()} $ms") }
+        }
+        ui.post { try {
+            val sent = dispatchGesture(g, object : GestureResultCallback() {
+                override fun onCompleted(d: android.accessibilityservice.GestureDescription?) { android.util.Log.i("GlassAI", "gesture completed") }
+                override fun onCancelled(d: android.accessibilityservice.GestureDescription?) { viaShell("cancelled") }
+            }, null)
+            if (!sent) viaShell("refused")
+        } catch (e: Exception) { viaShell("failed: ${e.message}") } }
     }
 
     /** Presses a button of a system dialog (any window type) by one of its labels. */
@@ -1191,6 +1203,34 @@ class GlassAccess : AccessibilityService() {
     }
 
     /** Clicks what matches [q]: all its words in the item's text (a card counts with all texts inside); exact title first, text fields last. */
+    /** A small item at the left edge of the screen: part of a TV app's side menu. */
+    private fun sideMenu(n: AccessibilityNodeInfo): Boolean {
+        val r = android.graphics.Rect(); n.getBoundsInScreen(r); val w = resources.displayMetrics.widthPixels
+        return !r.isEmpty && r.right < w / 4 && r.left < w / 12
+    }
+    private fun menuFocus(): AccessibilityNodeInfo? =
+        appRoots().firstNotNullOfOrNull { try { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (e: Exception) { null } }?.takeIf { sideMenu(it) }
+    private fun menuByKeys(c: AccessibilityNodeInfo, name: String) {
+        Thread.sleep(1200)
+        for (attempt in 0..1) {
+            if (menuFocus() == null) return
+            android.util.Log.i("GlassAI", "still in the side menu, using keys ($attempt): $name")
+            if (attempt == 1) {   // a folded menu ignores OK: leave it and come back, then it is open
+                Shell.key(this, KeyEvent.KEYCODE_DPAD_RIGHT); Thread.sleep(500)
+                Shell.key(this, KeyEvent.KEYCODE_DPAD_LEFT); Thread.sleep(700)
+            }
+            val want = android.graphics.Rect(); c.refresh(); c.getBoundsInScreen(want)
+            var there = false
+            for (i in 0 until 10) {
+                val f = menuFocus() ?: return
+                val r = android.graphics.Rect(); f.getBoundsInScreen(r)
+                if (kotlin.math.abs(r.centerY() - want.centerY()) <= maxOf(8, want.height() / 2)) { there = true; break }
+                Shell.key(this, if (r.centerY() < want.centerY()) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP); Thread.sleep(200)
+            }
+            if (!there) continue
+            Shell.key(this, KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1500)
+        }
+    }
     fun click(q: String): String {
         val roots = appRoots(); if (roots.isEmpty()) return "no window"; var layer = 0
         fun norm(s: String) = s.lowercase().replace('ё', 'е').replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
@@ -1227,6 +1267,9 @@ class GlassAccess : AccessibilityService() {
                     if (!rr.isEmpty) { gesture(rr.exactCenterX(), rr.exactCenterY(), null, null, 60); Thread.sleep(600); return "tapped: $name" }
                 }
             }
+            // with adb: an item of a side menu often only takes the focus or unfolds the menu (HDrezka). A menu item that worked
+            // gives the focus away to the page it opened; focus still in the menu = walk to the item and press OK like the remote
+            if (before == null && sideMenu(c)) menuByKeys(c, name)
             return "clicked: $name"
         }
         // TV apps often react only to the remote: move focus onto the item and press OK
