@@ -837,9 +837,22 @@ class GlassAccess : AccessibilityService() {
         } else if (step < 4) ui.postDelayed({ pickGlassHome(step + 1) }, 500)
     }
 
+    private var homeTaken = false
     override fun onKeyEvent(e: KeyEvent): Boolean {
         // screen switched off from the phone: any remote key turns it back on (and does nothing else)
         if (Power.softOff) { if (e.action == KeyEvent.ACTION_UP) kotlin.concurrent.thread { Power.on(this) }; return true }
+        // boxes whose firmware keeps its own launcher as the home app: take the Home key before the system does,
+        // otherwise the old launcher shows up for a moment before the guard brings Glass back
+        if (e.keyCode == KeyEvent.KEYCODE_HOME) {
+            if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
+                homeTaken = try { !LauncherMode.isStock(this) && !Installer.isHome(this) } catch (x: Exception) { false }
+                if (homeTaken) try {
+                    lifeLog = (lifeLog + " home@" + android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis())).takeLast(300)
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                } catch (x: Exception) { homeTaken = false }
+            }
+            return homeTaken
+        }
         if (e.keyCode != KeyEvent.KEYCODE_VOICE_ASSIST && e.keyCode != KeyEvent.KEYCODE_ASSIST) return false
         // on TVs where the mic key reaches apps: hold-to-talk from here (the kernel watcher may report the same press)
         val now = System.currentTimeMillis()
