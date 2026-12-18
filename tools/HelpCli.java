@@ -40,9 +40,11 @@ public class HelpCli {
         String sealed = seal(key, json.getBytes(StandardCharsets.UTF_8));
         for (Link l : links) l.publish(sealed);
         long until = System.currentTimeMillis() + (cmd.equals("install") || cmd.equals("ask") ? 300_000 : cmd.equals("tool") ? 120_000 : 40_000);
-        int got = 0;
+        int got = 0; long sentAt = System.currentTimeMillis();
         if (System.getProperty("all") != null) until = System.currentTimeMillis() + Long.getLong("all", 40) * 1000;
         while (System.currentTimeMillis() < until) {
+            // the same message again every 4 s until answered: a device with a flaky link hears it in one of its live moments (it drops repeats by id)
+            if (System.currentTimeMillis() - sentAt > 4000) { sentAt = System.currentTimeMillis(); for (Link l : links) try { l.publish(sealed); } catch (Exception e) { } }
             String s = q.poll(1, TimeUnit.SECONDS); if (s == null) continue;
             String r = open(key, s); if (r != null && r.contains("\"hello\"")) System.out.println("HELLO " + r); if (System.getProperty("debug") != null) System.err.println("got " + s.length() + " opened=" + (r != null) + " " + (r == null ? "" : r.substring(0, Math.min(160, r.length())))); if (r == null || !r.contains("\"re\":\"" + id + "\"")) continue;
             if (cmd.equals("shot") && r.contains("\"jpeg\":\"")) {

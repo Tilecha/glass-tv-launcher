@@ -113,9 +113,10 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
             // send what is waiting, then wait for the next packet in short steps (only this thread touches the socket)
             while (true) { val (t, body) = outQ.poll() ?: break; packet(o, t, body) }
             val now = System.currentTimeMillis()
-            if (now - lastPing >= 30_000) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush(); lastPing = now }
-            // every ping gets an answer: nothing at all for 75 s = a silently dead link, start over
-            if (now - lastIn > 75_000) { lastError = "тишина 75 с"; android.util.Log.i("Glass", "mqtt $host: silent, reconnect"); return }
+            // often: some home routers forget a quiet connection after ~10-20 s, and then nothing reaches the TV any more
+            if (now - lastPing >= 8_000) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush(); lastPing = now }
+            // every ping gets an answer: nothing at all for 30 s = a silently dead link, start over
+            if (now - lastIn > 30_000) { lastError = "тишина 30 с"; android.util.Log.i("Glass", "mqtt $host: silent, reconnect"); return }
             s.soTimeout = 300
             val first = try { i.readUnsignedByte() } catch (e: java.net.SocketTimeoutException) { continue }
             s.soTimeout = 20_000
