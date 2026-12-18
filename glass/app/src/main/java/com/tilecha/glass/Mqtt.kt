@@ -58,9 +58,12 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
     }
     fun stop() { alive = false; out = null; try { sock?.close() } catch (e: Exception) { } }
 
+    /** Packets to send: written by the one I/O thread between reads (Android 7 TLS stalled reading for good
+     *  once another thread wrote to the socket while a read was waiting). */
+    private val outQ = java.util.concurrent.LinkedBlockingQueue<Pair<Int, ByteArray>>()
     fun publish(payload: String): Boolean {
-        val o = out ?: return false
-        return try { synchronized(o) { packet(o, 0x30, str(topic) + payload.toByteArray()) }; true } catch (e: Exception) { false }
+        if (out == null) return false
+        outQ.add(0x30 to (str(topic) + payload.toByteArray())); return true
     }
 
     private fun session() {
@@ -97,19 +100,21 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         if (sh shr 4 == 9 && sb.size >= 3 && (sb[2].toInt() and 0xFF) == 0x80) throw java.io.IOException("subscribe refused")
         lastIn = System.currentTimeMillis()
         out = o
-        try { onConnect?.invoke(this) } catch (e: Exception) { }
         android.util.Log.i("Glass", "mqtt $host: connected")
-        thread(name = "mqtt-ping") {
-            while (out === o) {
-                try { Thread.sleep(30_000) } catch (e: InterruptedException) { }
-                if (out !== o) break
-                // every ping gets an answer: nothing at all for 75 s = a silently dead link, start over
-                if (System.currentTimeMillis() - lastIn > 75_000) { lastError = "тишина 75 с"; android.util.Log.i("Glass", "mqtt $host: silent, reconnect"); try { s.close() } catch (e: Exception) { }; break }
-                try { synchronized(o) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush() } } catch (e: Exception) { break }
-            }
-        }
+        outQ.clear()
+        try { onConnect?.invoke(this) } catch (e: Exception) { }
+        var lastPing = System.currentTimeMillis()
         while (alive) {
-            val (hh, b) = read(i)
+            // send what is waiting, then wait for the next packet in short steps (only this thread touches the socket)
+            while (true) { val (t, body) = outQ.poll() ?: break; packet(o, t, body) }
+            val now = System.currentTimeMillis()
+            if (now - lastPing >= 30_000) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush(); lastPing = now }
+            // every ping gets an answer: nothing at all for 75 s = a silently dead link, start over
+            if (now - lastIn > 75_000) { lastError = "тишина 75 с"; android.util.Log.i("Glass", "mqtt $host: silent, reconnect"); return }
+            s.soTimeout = 300
+            val first = try { i.readUnsignedByte() } catch (e: java.net.SocketTimeoutException) { continue }
+            s.soTimeout = 20_000
+            val (hh, b) = read(i, first)
             packets++; lastIn = System.currentTimeMillis()
             if (hh shr 4 != 3) continue   // only PUBLISH matters (SUBACK, PINGRESP are skipped)
             val tl = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
@@ -136,8 +141,8 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         do { var d = n % 128; n /= 128; if (n > 0) d = d or 0x80; h.write(d) } while (n > 0)
         o.write(h.toByteArray()); o.write(body); o.flush()
     }
-    private fun read(i: DataInputStream): Pair<Int, ByteArray> {
-        val h = i.readUnsignedByte()
+    private fun read(i: DataInputStream, first: Int = -1): Pair<Int, ByteArray> {
+        val h = if (first >= 0) first else i.readUnsignedByte()
         var len = 0; var mul = 1
         while (true) { val d = i.readUnsignedByte(); len += (d and 0x7F) * mul; if (d and 0x80 == 0) break; mul *= 128; if (mul > 128 * 128 * 128) throw java.io.IOException("bad length") }
         if (len > 4_000_000) throw java.io.IOException("too big")
