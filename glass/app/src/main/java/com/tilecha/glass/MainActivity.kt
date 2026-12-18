@@ -810,7 +810,15 @@ class MainActivity : Activity() {
                 "help" -> {
                     val on = Help.active(this)
                     val items = if (on) listOf(L("Выключить сейчас", "Вимкнути зараз")) else if (Help.hasKey(this)) listOf(L("Включить на 24 часа (тот же ключ)", "Увімкнути на 24 години (той самий ключ)")) else listOf(L("Нужен ключ: вставь флешку с GlassSetup/help.png", "Потрібен ключ: встав флешку з GlassSetup/help.png"))
-                    dlg.menu(L("Удалённая помощь", "Віддалена допомога") + "\n" + java.text.SimpleDateFormat("dd.MM HH:mm").format(java.util.Date()) + "  " + Help.status() + "\n" + L("пульт: ", "пульт: ") + Remote.status(), items) { c ->
+                    val all = items + L("Взять ключ с флешки", "Взяти ключ з флешки")
+                    dlg.menu(L("Удалённая помощь", "Віддалена допомога") + "\n" + java.text.SimpleDateFormat("dd.MM HH:mm").format(java.util.Date()) + "  " + L("ключ ", "ключ ") + Help.keyId(this) + "  " + Help.status() + "\n" + L("пульт: ", "пульт: ") + Remote.status(), all) { c ->
+                        if (c == all.size - 1) {
+                            // Android 6+: reading the stick needs the storage permission, asked here (it was never asked on boxes set up without the installer)
+                            if (android.os.Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                                requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE), 77)
+                            else Help.check(this)
+                            ui.postDelayed({ Help.check(this) }, 6000)
+                        } else
                         if (c == 0 && on) Help.off(this) else if (c == 0 && Help.hasKey(this)) Help.on(this) else Help.check(this)
                         ui.postDelayed({ openSettingsAt("help") }, 400)
                     }

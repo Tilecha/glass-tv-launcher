@@ -61,6 +61,8 @@ object Help {
             sync(app)
         }
     }
+    /** The last 4 characters of the help topic: shows which key this device has. */
+    fun keyId(ctx: Context): String = prefs(ctx).getString("help_topic", null)?.takeLast(4) ?: "—"
     fun on(ctx: Context) { prefs(ctx).edit().putLong("help_until", System.currentTimeMillis() + DAY).apply(); sync(ctx) }
     fun off(ctx: Context) { prefs(ctx).edit().putLong("help_until", 0).apply(); sync(ctx) }
 
