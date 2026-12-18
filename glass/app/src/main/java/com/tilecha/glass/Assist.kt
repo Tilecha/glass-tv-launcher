@@ -759,6 +759,8 @@ class GlassAccess : AccessibilityService() {
         @Volatile var oldAllowed = false
         /** Every other home screen on this TV (the firmware's launcher; CVTE: com.cvte.tv.launcher.space), found once. */
         @Volatile private var stock: Set<String>? = null
+        @Volatile var connects = 0
+        @Volatile var lifeLog = ""
         fun stockLaunchers(ctx: Context): Set<String> = stock ?: ctx.packageManager.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).map { it.activityInfo.packageName }
             .filter { it != ctx.packageName && listOf("settings", "provision", "setup", "wizard", "fallback").none { w -> it.contains(w, true) } }.toSet().also { stock = it }
@@ -770,7 +772,9 @@ class GlassAccess : AccessibilityService() {
     private var dictNode: AccessibilityNodeInfo? = null
 
     override fun onServiceConnected() {
-        inst = this; AiSession.init(this)
+        connects++; lifeLog = (lifeLog + " connect@" + android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis())).takeLast(300)
+        inst = this
+        try { AiSession.init(this) } catch (e: Throwable) { lifeLog += " init:" + e }
         try { Power.keepUsbAwake(this) } catch (e: Exception) { }
         // key filtering only once we are really connected: a service that is switched on but never connected
         // (some TV boxes after a reboot) with this flag in its XML made the system hold the remote's keys
@@ -788,7 +792,8 @@ class GlassAccess : AccessibilityService() {
             }
         } catch (e: Exception) { } }, 2500)
     }
-    override fun onDestroy() { if (inst === this) inst = null; hideBubble(); super.onDestroy() }
+    override fun onDestroy() { lifeLog = (lifeLog + " destroy@" + android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis())).takeLast(300); if (inst === this) inst = null; hideBubble(); super.onDestroy() }
+    override fun onUnbind(i: Intent?): Boolean { lifeLog += " unbind"; return super.onUnbind(i) }
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
