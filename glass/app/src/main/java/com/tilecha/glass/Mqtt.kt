@@ -68,11 +68,14 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         lastError = "DNS…"
         val ip = resolve(host) ?: throw java.io.IOException("DNS: $host")
         lastError = "connect…"
-        val plain = java.net.Socket(); plain.connect(InetSocketAddress(ip, port), 15000); plain.soTimeout = 20000
-        lastError = "TLS…"
-        // layered on the plain socket with the real name: TLS gets SNI and the certificate is checked against the name
-        val s = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(plain, host, port, true) as SSLSocket
+        // one TLS socket connected to the address, with the real name for SNI. (A TLS layer over a plain socket stalled
+        // on Android 7: after the first packets nothing more was read and the read timeout never fired.)
+        val s = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket() as SSLSocket
+        try { if (android.os.Build.VERSION.SDK_INT >= 24) s.sslParameters = s.sslParameters.apply { serverNames = listOf(javax.net.ssl.SNIHostName(host)) } } catch (e: Exception) { }
+        try { s.javaClass.getMethod("setHostname", String::class.java).invoke(s, host) } catch (e: Exception) { }
         sock = s
+        s.connect(InetSocketAddress(ip, port), 15000); s.soTimeout = 20000
+        lastError = "TLS…"
         s.startHandshake()
         lastError = ""
         if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, s.session)) throw java.io.IOException("certificate does not match $host")
@@ -92,6 +95,7 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         // SUBACK: a refused subscription (0x80) looked "connected" but never got anything
         val (sh, sb) = read(i)
         if (sh shr 4 == 9 && sb.size >= 3 && (sb[2].toInt() and 0xFF) == 0x80) throw java.io.IOException("subscribe refused")
+        lastIn = System.currentTimeMillis()
         out = o
         try { onConnect?.invoke(this) } catch (e: Exception) { }
         android.util.Log.i("Glass", "mqtt $host: connected")
@@ -99,6 +103,8 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
             while (out === o) {
                 try { Thread.sleep(30_000) } catch (e: InterruptedException) { }
                 if (out !== o) break
+                // every ping gets an answer: nothing at all for 75 s = a silently dead link, start over
+                if (System.currentTimeMillis() - lastIn > 75_000) { lastError = "тишина 75 с"; android.util.Log.i("Glass", "mqtt $host: silent, reconnect"); try { s.close() } catch (e: Exception) { }; break }
                 try { synchronized(o) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush() } } catch (e: Exception) { break }
             }
         }
