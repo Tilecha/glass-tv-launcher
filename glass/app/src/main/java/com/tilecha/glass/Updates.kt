@@ -105,11 +105,17 @@ object Updater {
         lastError = null
         // the release page redirect names the tag: no API call (the API allows 60 requests an hour per network)
         val c = Net.open("https://github.com/$REPO/releases/latest", 10000, 10000)
-        val loc = c.getHeaderField("Location").orEmpty(); c.disconnect()
-        val tag = loc.substringAfter("/releases/tag/", "")
+        val rc = c.responseCode; val loc = c.getHeaderField("Location").orEmpty(); c.disconnect()
+        var tag = loc.substringAfter("/releases/tag/", "")
+        // some networks or old Android stacks give no redirect here: ask the API instead
+        if (tag.isEmpty()) try {
+            val a = Net.follow("https://api.github.com/repos/$REPO/releases/latest", 10000, 10000)
+            tag = org.json.JSONObject(a.inputStream.bufferedReader().readText()).optString("tag_name"); a.disconnect()
+        } catch (e: Exception) { android.util.Log.i("Glass", "update api: $e") }
+        if (tag.isEmpty()) android.util.Log.i("Glass", "update check: HTTP $rc, location '$loc'")
         val code = tag.substringAfterLast('.').filter { it.isDigit() }.toIntOrNull() ?: 0
         if (code > 0) Rel(code, tag.removePrefix("v"), "https://github.com/$REPO/releases/download/$tag/Glass.apk", "")
-        else { lastError = "no release"; null }
+        else { lastError = "no release (HTTP $rc)"; null }
     } catch (e: Exception) { lastError = Net.explain(e); android.util.Log.i("Glass", "update check: $e"); null }
 
     /** Once a day: a newer release that was not announced yet. */
