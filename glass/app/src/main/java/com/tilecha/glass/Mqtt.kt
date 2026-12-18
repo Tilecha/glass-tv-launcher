@@ -42,6 +42,7 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
     val name get() = host.substringBefore('.').let { if (it == "broker" || it == "public") host.split('.')[1] else it }
     @Volatile var lastError = ""
     @Volatile var received = 0
+    @Volatile var onConnect: ((Mqtt) -> Unit)? = null
 
     fun start(): Mqtt {
         thread(name = "mqtt-$host") {
@@ -86,7 +87,11 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         val (h, body) = read(i)
         if (h shr 4 != 2 || body.size < 2 || body[1].toInt() != 0) throw java.io.IOException("connect refused")
         packet(o, 0x82, byteArrayOf(0, 1) + str(topic) + byteArrayOf(0))   // SUBSCRIBE, QoS 0
+        // SUBACK: a refused subscription (0x80) looked "connected" but never got anything
+        val (sh, sb) = read(i)
+        if (sh shr 4 == 9 && sb.size >= 3 && (sb[2].toInt() and 0xFF) == 0x80) throw java.io.IOException("subscribe refused")
         out = o
+        try { onConnect?.invoke(this) } catch (e: Exception) { }
         android.util.Log.i("Glass", "mqtt $host: connected")
         thread(name = "mqtt-ping") {
             while (out === o) {

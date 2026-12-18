@@ -44,7 +44,7 @@ public class HelpCli {
         if (System.getProperty("all") != null) until = System.currentTimeMillis() + Long.getLong("all", 40) * 1000;
         while (System.currentTimeMillis() < until) {
             String s = q.poll(1, TimeUnit.SECONDS); if (s == null) continue;
-            String r = open(key, s); if (r == null || !r.contains("\"re\":\"" + id + "\"")) continue;
+            String r = open(key, s); if (r != null && r.contains("\"hello\"")) System.out.println("HELLO " + r); if (System.getProperty("debug") != null) System.err.println("got " + s.length() + " opened=" + (r != null) + " " + (r == null ? "" : r.substring(0, Math.min(160, r.length())))); if (r == null || !r.contains("\"re\":\"" + id + "\"")) continue;
             if (cmd.equals("shot") && r.contains("\"jpeg\":\"")) {
                 int i = r.indexOf("\"jpeg\":\"") + 8; String b64 = r.substring(i, r.indexOf('"', i)).replace("\\/", "/");
                 String out = a.length > 3 ? a[3] : "shot.jpg";

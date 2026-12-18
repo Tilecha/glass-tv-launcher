@@ -39,7 +39,7 @@ object Help {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
     fun until(ctx: Context) = prefs(ctx).getLong("help_until", 0)
     fun active(ctx: Context) = prefs(ctx).getString("help_key", null) != null && System.currentTimeMillis() < until(ctx)
-    fun status(): String = links.joinToString("  ") { (if (it.connected) "✓ " else "✗ ") + it.name + (if (it.received > 0) " (${it.received})" else "") + (if (!it.connected && it.lastError.isNotEmpty()) ": " + it.lastError else "") } +
+    fun status(): String = links.joinToString("  ") { (if (it.connected) "✓ " else "✗ ") + it.name + " (" + it.received + ")" + (if (!it.connected && it.lastError.isNotEmpty()) ": " + it.lastError else "") } +
         (if (Fresh.lastDrop.isNotEmpty()) "  · отброшено: " + Fresh.lastDrop else "")
     /** A short stable id of this device (ANDROID_ID), so commands can be addressed when one key is on several devices. */
     fun devId(ctx: Context): String = (android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "x").take(8)
@@ -52,7 +52,8 @@ object Help {
             sync(app)   // the channel first: reading the stick may be slow (or hang on a box without adb)
             try { readUsb(app)?.let { (t, k) ->
                 val p = prefs(app)
-                if (p.getString("help_topic", null) != t || p.getString("help_key", null) != k) {
+                // a new key, or the same stick again after help ran out: on for a day
+                if (p.getString("help_topic", null) != t || p.getString("help_key", null) != k || !active(app)) {
                     p.edit().putString("help_topic", t).putString("help_key", k).putLong("help_until", System.currentTimeMillis() + DAY).apply()
                     android.util.Log.i("Glass", "help: key taken from the stick")
                 }
@@ -74,7 +75,10 @@ object Help {
         val k = Base64.decode(prefs(app).getString("help_key", "") ?: "", Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         if (runningTopic != t) {
             links.forEach { it.stop() }
-            links = BROKERS.map { (h, port, u) -> Mqtt(h, port, "glass/$t", u) { s -> incoming(app, k, s) }.start() }
+            links = BROKERS.map { (h, port, u) -> Mqtt(h, port, "glass/$t", u) { s -> incoming(app, k, s) }.also { m ->
+                // a hello on every connect: the PC sees that this device is there and that its messages get out
+                m.onConnect = { l -> l.publish(Remote.seal(k, JSONObject().put("from", "tv").put("hello", devId(app)).put("name", Remote.tvName(app)).put("glass", try { app.packageManager.getPackageInfo(app.packageName, 0).versionCode } catch (e: Exception) { 0 }).put("ts", System.currentTimeMillis()))) }
+            }.start() }
             runningTopic = t
         }
         ui.post { badge(app, true) }
