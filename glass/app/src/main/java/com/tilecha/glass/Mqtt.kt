@@ -37,7 +37,7 @@ object Fresh {
 class Mqtt(private val host: String, private val port: Int, private val topic: String, private val user: String? = null, private val onMessage: (String) -> Unit) {
     @Volatile private var alive = true
     @Volatile private var out: OutputStream? = null
-    @Volatile private var sock: SSLSocket? = null
+    @Volatile private var sock: java.net.Socket? = null
     val connected get() = out != null
     val name get() = host.substringBefore('.').let { if (it == "broker" || it == "public") host.split('.')[1] else it }
     @Volatile var lastError = ""
@@ -71,23 +71,28 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         lastError = "DNS…"
         val ip = resolve(host) ?: throw java.io.IOException("DNS: $host")
         lastError = "connect…"
-        // one TLS socket connected to the address, with the real name for SNI. (A TLS layer over a plain socket stalled
-        // on Android 7: after the first packets nothing more was read and the read timeout never fired.)
-        val s = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket() as SSLSocket
-        try { if (android.os.Build.VERSION.SDK_INT >= 24) s.sslParameters = s.sslParameters.apply { serverNames = listOf(javax.net.ssl.SNIHostName(host)) } } catch (e: Exception) { }
-        try { s.javaClass.getMethod("setHostname", String::class.java).invoke(s, host) } catch (e: Exception) { }
-        sock = s
-        s.connect(InetSocketAddress(ip, port), 15000); s.soTimeout = 20000
-        lastError = "TLS…"
-        s.startHandshake()
+        val o: OutputStream; val i: DataInputStream; val s: java.net.Socket
+        if (android.os.Build.VERSION.SDK_INT < 26) {
+            // Android 7 and older: TLS sockets there ignore the read timeout and go deaf once written to while a read waits
+            // (verified on an Android 7 box: connected, then nothing more ever arrived). Plain MQTT on 1883 instead: every
+            // message is already sealed end to end (AES-GCM with the pairing key, freshness and id checks), so TLS adds no secrecy here.
+            s = java.net.Socket(); sock = s
+            s.connect(InetSocketAddress(ip, 1883), 15000); s.soTimeout = 20000
+            o = BufferedOutputStream(s.outputStream); i = DataInputStream(BufferedInputStream(s.inputStream))
+        } else {
+            val t = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket() as SSLSocket
+            try { t.sslParameters = t.sslParameters.apply { serverNames = listOf(javax.net.ssl.SNIHostName(host)) } } catch (e: Exception) { }
+            s = t; sock = t
+            t.connect(InetSocketAddress(ip, port), 15000); t.soTimeout = 20000
+            lastError = "TLS…"
+            t.startHandshake()
+            if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, t.session)) throw java.io.IOException("certificate does not match $host")
+            if (port == 443) {
+                // MQTT over a WebSocket on the HTTPS port: networks that block 8883 still let this through
+                val ws = WebSocket(t, host); o = ws.out; i = DataInputStream(ws.inp)
+            } else { o = BufferedOutputStream(t.outputStream); i = DataInputStream(BufferedInputStream(t.inputStream)) }
+        }
         lastError = ""
-        if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, s.session)) throw java.io.IOException("certificate does not match $host")
-        s.soTimeout = 90_000
-        val o: OutputStream; val i: DataInputStream
-        if (port == 443) {
-            // MQTT over a WebSocket on the HTTPS port: networks that block 8883 still let this through
-            val ws = WebSocket(s, host); o = ws.out; i = DataInputStream(ws.inp)
-        } else { o = BufferedOutputStream(s.outputStream); i = DataInputStream(BufferedInputStream(s.inputStream)) }
         val cid = "glass-tv-" + ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         // CONNECT: protocol "MQTT" level 4, clean session, keep-alive 60 s (+ user and password where the broker wants them)
         if (user == null) packet(o, 0x10, str("MQTT") + byteArrayOf(4, 2, 0, 60) + str(cid))
