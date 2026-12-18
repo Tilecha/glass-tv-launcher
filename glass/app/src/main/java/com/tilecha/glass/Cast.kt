@@ -208,7 +208,7 @@ object Cast {
         when (m.optString("t")) {
             "tap" -> acc?.gesture(px(m.optDouble("x"), dm.widthPixels), px(m.optDouble("y"), dm.heightPixels), null, null, if (m.optBoolean("long")) 700 else 60)
             "swipe" -> acc?.gesture(px(m.optDouble("x1"), dm.widthPixels), px(m.optDouble("y1"), dm.heightPixels), px(m.optDouble("x2"), dm.widthPixels), px(m.optDouble("y2"), dm.heightPixels), m.optLong("ms", 250).coerceIn(50, 2000))
-            "key" -> thread { AgentTools(c) { true }.call("key", JSONObject().put("name", m.optString("name"))) }
+            "key" -> thread { AgentTools(c) { true }.call("key", JSONObject().put("name", m.optString("name")).put("quick", true)) }
             "text" -> thread { acc?.type(m.optString("text").take(300), m.optBoolean("submit")) }
             "stop" -> thread { stop() }
         }

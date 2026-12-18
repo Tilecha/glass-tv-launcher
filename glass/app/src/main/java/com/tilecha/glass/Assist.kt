@@ -352,12 +352,14 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
         return 1.0 - d[b.length].toDouble() / maxOf(a.length, b.length)
     }
 
+    private val ANIME_APP = Regex("anixart|anime|anilibria|animego|shikimori|crunchyroll|jutsu|аниме|аніме", RegexOption.IGNORE_CASE)
+    private val FILM_APP = Regex("rezka|kino|film|movie|lampa|filmix|kinopub|cinema|netflix|primevideo|amazon\\.avod|disney|hbo|\\bmax\\b|megogo|sweet\\.?tv|kyivstar|okko|ivi|kinopoisk|wink|start\\.ru|apple\\.atve|plex|jellyfin|emby|stremio|кино|фильм|фільм|zona|hdvideo", RegexOption.IGNORE_CASE)
     /** Installed apps by what they hold, guessed from package and name (works for any app the user installs later). */
     private fun mediaApps(): String {
         val all = apps()
         fun pick(r: Regex) = all.filter { r.containsMatchIn(it.first + " " + it.second.lowercase()) }.joinToString(", ") { "${it.second} (${it.first})" }
-        val anime = pick(Regex("anixart|anime|anilibria|animego|shikimori|crunchyroll|jutsu|аниме|аніме", RegexOption.IGNORE_CASE))
-        val films = pick(Regex("rezka|kino|film|movie|lampa|filmix|kinopub|cinema|netflix|primevideo|amazon\\.avod|disney|hbo|\\bmax\\b|megogo|sweet\\.?tv|kyivstar|okko|ivi|kinopoisk|wink|start\\.ru|apple\\.atve|plex|jellyfin|emby|stremio|кино|фильм|фільм|zona|hdvideo", RegexOption.IGNORE_CASE))
+        val anime = pick(ANIME_APP)
+        val films = pick(FILM_APP)
         val streams = pick(Regex("twitch|kick\\.|trovo|vkplay|vk\\.live", RegexOption.IGNORE_CASE))
         return buildString {
             if (anime.isNotEmpty()) append("\nAnime apps here: $anime.")
@@ -444,7 +446,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
         return JSONArray()
             .put(f("web_search", "Search the internet for fresh information.", s("query", "search query in the best language for the topic"), Triple("news", "boolean", "true for news and recent events"), req = listOf("query")))
             .put(f("read_page", "Read the text of a web page (e.g. a link from web_search results) when the snippets are not enough.", s("url", "page URL")))
-            .put(f("open_app", "Open an installed app.", s("package", "package name from the installed apps list")))
+            .put(f("open_app", "Open an installed app.", s("package", "package name from the installed apps list"), Triple("fresh", "boolean", "film apps start clean by default; false = return to the page the user left (only when the user asks to go on with what is open there)"), req = listOf("package")))
             .put(f("youtube_play", "Find and immediately play a clip, song, music mix, trailer, blogger video or stream on YouTube (in the TV's YouTube app). Not for films, series or anime when a film/anime app is installed.", s("query", "what to search on YouTube")))
             .put(f("youtube_search", "Open YouTube search results for a query (when the user wants to choose).", s("query", "search query")))
             .put(f("tv_channel", "Play a live TV channel from the launcher's channel list.", s("name", "channel name, any language")))
@@ -474,6 +476,11 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
     private val trace = mutableListOf<String>(); private var tracePkg: String? = null
     fun call(name: String, a: JSONObject): JSONObject {
         val r = call0(name, a)
+        // a film player with hidden controls has almost no texts: models took it for an empty page and pressed back
+        val scr = r.optString("screen")
+        if (scr.isNotEmpty() && !scr.startsWith("App: " + ctx.packageName) && "no window" !in scr && trace.any { it.startsWith("click: ") } &&
+            scr.lines().count { it.isNotBlank() } in 1..2 && "[button]" !in scr && "[field]" !in scr)
+            r.put("screen", scr.trimEnd() + "\n(No controls on screen: this is the VIDEO PLAYER, the film is starting or playing. Do NOT press back and do not choose another voice-over. Call remember_watch now: it checks the title in the player.)")
         if (!r.has("error")) when (name) {
             "open_app" -> { trace.clear(); tracePkg = apps().firstOrNull { it.first == a.optString("package") }?.first ?: a.optString("package") }
             "click" -> trace += "click: " + a.optString("text")
@@ -482,8 +489,44 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
         }
         return r
     }
+    private var filmChecks = 0
+    /**
+     * Is the player really showing the requested title? An app can bring back its old player window with the previous film
+     * (HDrezka does after leaving the film with Home). A tap shows the player's title without pausing.
+     * Returns what to tell the model when it is another film (the old player is closed then), or null.
+     */
+    private fun wrongFilm(title: String): String? {
+        val g = GlassAccess.inst ?: return null
+        fun words(x: String) = x.lowercase().replace('ё', 'е').split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+        if (!g.inPlayer()) return null
+        val dm = ctx.resources.displayMetrics
+        if (!g.playerBar()) { Thread.sleep(1500); g.gesture(dm.widthPixels / 2f, dm.heightPixels / 2f, null, null, 60); Thread.sleep(1000) }
+        if (!g.playerBar()) return null
+        // plain texts of the player: the title, a line about the film, the times
+        val shown = g.dump().lines().drop(1).filter { !it.startsWith("[") && it.any { c -> c.isLetter() } }.map { it.trim() }
+        if (shown.isEmpty()) return null
+        val all = words(title) + trace.filter { it.startsWith("click: ") }.takeLast(6).flatMap { words(it.substringAfter(": ")) }.filter { it !in setOf("click", "film", "poster", "фильм", "сериал", "смотреть") }
+        val want = all.filter { it.length >= 4 }.ifEmpty { all }.map { it.take(5) }
+        if (want.isEmpty() || words(shown.joinToString(" ")).any { w -> want.any { w.startsWith(it) } }) return null
+        if (++filmChecks > 2) return "The player still shows ANOTHER film: «${shown.first()}». Do not say that the requested title is playing: tell the user honestly that it did not start."
+        android.util.Log.i("GlassAI", "the player shows another film: ${shown.first()}")
+        g.leavePlayer()
+        // the same presses again (play, voice-over, quality), without asking the model: now a new player opens
+        val clicks = trace.filter { it.startsWith("click: ") }.map { it.substringAfter(": ") }
+        val from = clicks.indexOfLast { c -> words(c).any { w -> words(title).filter { it.length >= 4 }.any { w.startsWith(it.take(5)) } } }
+        if (from >= 0 && from < clicks.size - 1) {
+            // the voice-over list may still be open under the player: then the play button is not there and is skipped
+            for (c in clicks.drop(from + 1)) { if (!alive()) return null; settleClick(g.dump().also { g.click(c) }, c) }
+            val end = System.currentTimeMillis() + 5000
+            while (!g.inPlayer() && System.currentTimeMillis() < end) Thread.sleep(300)
+            if (g.inPlayer()) return wrongFilm(title)
+        }
+        if (from < 0) return "The player was showing ANOTHER film: «${shown.first()}», because the page of the requested title was never opened. Call open_app again (it starts clean), search for the title and open it."
+        return "The player was showing ANOTHER film: «${shown.first()}» (the app brought back its old player). It is closed now. Call screen, press the play button of the requested title again, choose the voice-over and quality, then call remember_watch again."
+    }
     private fun saveRecipe(title: String) {
         val pkg = tracePkg ?: return
+        if (trace.any { it.startsWith("key: ") }) return   // it was looking around: not a path worth repeating
         if (trace.size < 2) return
         val typed = trace.filter { it.startsWith("type: ") || it.startsWith("submit: ") }.map { it.substringAfter(": ").trim().lowercase() }.filter { it.isNotEmpty() }
         val steps = trace.map { l ->
@@ -494,12 +537,15 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 else -> l
             }
         }.fold(mutableListOf<String>()) { acc, l -> if (acc.lastOrNull() != l || l.startsWith("key")) acc += l; acc }.take(12)
+        // the film's page was already open: such a path has no search in it and would start the wrong film next time
+        if (steps.none { (it.startsWith("type: ") || it.startsWith("submit: ")) && "{title}" in it }) return
         val pr = AiSession.prefs(); val all = try { JSONObject(pr.getString("app_recipes", "{}")!!) } catch (e: Exception) { JSONObject() }
         all.put(pkg, steps.joinToString("\n")); pr.edit().putString("app_recipes", all.toString()).apply()
         android.util.Log.i("GlassAI", "fast path saved for $pkg: ${steps.joinToString(" | ")}")
     }
     private fun recipes(): String {
         val all = try { JSONObject(AiSession.prefs().getString("app_recipes", "{}")!!) } catch (e: Exception) { return "" }
+        all.keys().asSequence().toList().forEach { if ("{title}" !in all.optString(it) || "key: " in all.optString(it)) all.remove(it) }   // saved by older versions
         val inst = apps().map { it.first }.toSet()
         val sb = StringBuilder()
         for (k in all.keys()) if (k in inst) sb.append("\n").append(label(k)).append(" (").append(k).append("):\n").append(all.optString(k))
@@ -518,7 +564,11 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 val p = apps().firstOrNull { it.first == want }?.first ?: apps().firstOrNull { it.second.equals(want, true) || want.lowercase() in it.second.lowercase() }?.first
                     ?: return err("not installed: $want")
                 val i = pm.getLeanbackLaunchIntentForPackage(p) ?: pm.getLaunchIntentForPackage(p) ?: return err("cannot launch $p")
-                start(i); leaveAndSettle()
+                // a film app comes back on the page of the last film and the next title gets lost there: start it clean
+                val name = p + " " + label(p).lowercase()
+                val clean = a.optBoolean("fresh", true) && GlassAccess.mayRun(p) && (FILM_APP.containsMatchIn(name) || ANIME_APP.containsMatchIn(name))
+                leave()
+                if (!clean || GlassAccess.inst?.restartApp(p) != true) { start(i); leaveAndSettle() }
                 ok("opened ${label(p)}").put("has_search", searchActivity(p) != null).put("screen", GlassAccess.inst?.dump() ?: "")
             }
             "youtube_play" -> {
@@ -549,7 +599,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
             "click" -> { leaveAndSettle(); val before = GlassAccess.inst?.dump() ?: ""; val r = GlassAccess.inst?.click(a.optString("text")) ?: return err("screen reader service is off"); val ok = r.startsWith("clicked") || r.startsWith("tapped"); (if (ok) ok(r) else err(r)).put("screen", if (ok) settleClick(before, a.optString("text")) else before) }
             "do_steps" -> steps(a.optString("steps"))
             "type_text" -> { leaveAndSettle(); val before = GlassAccess.inst?.dump() ?: ""; val r = GlassAccess.inst?.type(a.optString("text"), a.optBoolean("submit")) ?: return err("screen reader service is off"); (if (r == "typed") ok(r) else err(r)).put("screen", settle(before, if (a.optBoolean("submit")) 3000 else 600)) }
-            "key" -> key(a.optString("name"))
+            "key" -> key(a.optString("name"), a.optBoolean("quick"))
             "set_volume" -> {
                 val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -565,7 +615,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 if (installed("com.phlox.tvwebbrowser")) i.setPackage("com.phlox.tvwebbrowser")
                 start(i); ok()
             }
-            "remember_watch" -> rememberWatch(a).also { if (!it.has("error")) try { saveRecipe(a.optString("title")) } catch (e: Exception) { } }
+            "remember_watch" -> wrongFilm(a.optString("title"))?.let { err(it) } ?: rememberWatch(a).also { if (!it.has("error")) try { saveRecipe(a.optString("title")) } catch (e: Exception) { } }
             "remember_app_tip" -> {
                 val pkg = a.optString("package").trim(); val tip = a.optString("tip").trim().take(200)
                 if (pkg.isEmpty() || tip.isEmpty()) return err("package and tip needed")
@@ -691,7 +741,7 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
         return JSONObject().put("steps", log).put("screen", last.optString("screen").ifEmpty { GlassAccess.inst?.dump() ?: "" })
     }
 
-    private fun key(n: String): JSONObject {
+    private fun key(n: String, quick: Boolean = false): JSONObject {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         fun media(code: Int) { am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)); am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code)) }
         when (n.lowercase()) {
@@ -700,8 +750,9 @@ class AgentTools(private val ctx: Context, private val alive: () -> Boolean) {
                 val code = mapOf("up" to 19, "down" to 20, "left" to 21, "right" to 22, "ok" to 23, "menu" to 82)[n.lowercase()]!!
                 // an on-screen keyboard would take these keys (ok types a letter): close it first
                 if (GlassAccess.inst?.keyboardShown() == true) { GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(400) }
-                val before = GlassAccess.inst?.dump() ?: ""
+                val before = if (quick) "" else GlassAccess.inst?.dump() ?: ""
                 if (!Shell.key(ctx, code) && GlassAccess.inst?.keyNoAdb(code) != true) return err("key press is not available")
+                if (quick) return ok()
                 return JSONObject().put("result", "pressed").put("screen", settle(before, if (code == 23) 2500 else 1000))
             }
             "back" -> { leave(); GlassAccess.inst?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) ?: return err("screen reader service is off") }
@@ -762,6 +813,11 @@ class GlassAccess : AccessibilityService() {
         /** Every other home screen on this TV (the firmware's launcher; CVTE: com.cvte.tv.launcher.space), found once. */
         @Volatile private var stock: Set<String>? = null
         @Volatile var connects = 0
+        /** Apps that have been on screen since Glass started. */
+        val seen: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        private val bornAt = android.os.SystemClock.elapsedRealtime()
+        /** The app may be in memory: it was on screen, or Glass itself started long after the boot (an update) and cannot know. */
+        fun mayRun(p: String) = p in seen || bornAt > 5 * 60_000
         @Volatile var lifeLog = ""
         fun stockLaunchers(ctx: Context): Set<String> = stock ?: ctx.packageManager.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0).map { it.activityInfo.packageName }
@@ -818,7 +874,7 @@ class GlassAccess : AccessibilityService() {
                 return
             }
         } else oldAllowed = false
-        lastPkg = p
+        lastPkg = p; seen.add(p)
     }
 
     private fun pickGlassHome(step: Int) {
@@ -966,13 +1022,20 @@ class GlassAccess : AccessibilityService() {
             }
         }
     }
+    private fun listAppeared(was: Int): Boolean {
+        val end = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < end) { Thread.sleep(250); if (dump().lines().count { it.startsWith("[button]") || it.startsWith("[item]") } > was + 1) return true }
+        return false
+    }
     private fun setText(n: AccessibilityNodeInfo, t: String, submit: Boolean): Boolean {
+        val was = if (submit && android.os.Build.VERSION.SDK_INT < 30) dump().lines().count { it.startsWith("[button]") || it.startsWith("[item]") } else 0
         val ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) })
         if (ok) n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, t.length); putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, t.length) })
         if (ok && submit) {
             if (android.os.Build.VERSION.SDK_INT >= 30) n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            else if (!Shell.available(this)) { n.refresh(); keyNoAdb(23) }   // old Android without adb: the search button next to the field
+            // many apps search while the text changes: then there is nothing to press
+            else if (!Shell.available(this)) { if (Looper.myLooper() == Looper.getMainLooper() || !listAppeared(was)) { n.refresh(); keyNoAdb(23) } }   // old Android without adb: the search button next to the field
         }
         return ok
     }
@@ -1025,37 +1088,66 @@ class GlassAccess : AccessibilityService() {
     fun keyNoAdb(code: Int): Boolean {
         val r = android.graphics.Rect(); val q = android.graphics.Rect()
         val all = ArrayList<AccessibilityNodeInfo>()
-        fun walk(x: AccessibilityNodeInfo?) { if (x == null) return; if (x.isVisibleToUser && (x.isFocusable || x.isClickable)) all.add(x); for (i in 0 until x.childCount) walk(x.getChild(i)) }
+        // our own screens take a real key event
+        if (rootInActiveWindow?.packageName == packageName) OwnKeys.press(code)?.let { return it }
+        fun walk(x0: AccessibilityNodeInfo?) { val x = fresh(x0) ?: return; if (x.isVisibleToUser && (x.isFocusable || x.isClickable)) all.add(x); for (i in 0 until x.childCount) walk(x.getChild(i)) }
         appRoots().forEach { walk(it) }
-        val f = try { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (e: Exception) { null }
+        val f = focusNow()
+        // nothing is focused (a video player with hidden buttons): a touch in the middle shows them
+        fun middle(): Boolean { val dm = resources.displayMetrics; gesture(dm.widthPixels / 2f, dm.heightPixels / 2f, null, null, 60); return true }
         if (code == 23) {
-            if (f == null) return false
+            if (f == null) return middle()
             if (f.isEditable) {
                 f.getBoundsInScreen(r)
                 if (android.os.Build.VERSION.SDK_INT >= 30 && f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
+                val noWords = listOf("voice", "mic", "clear", "close", "голос", "микрофон", "мікрофон", "очист")   // the voice search button sits next to the field too
                 val words = listOf("search", "find", "submit", "go", "поиск", "найти", "искать", "пошук", "знайти")
                 val b = all.filter { n -> !n.isEditable && n.isClickable && run {
                     val t = ((n.text ?: "").toString() + " " + (n.contentDescription ?: "") + " " + (n.viewIdResourceName ?: "")).lowercase()
-                    words.any { t.contains(it) } } }
+                    words.any { t.contains(it) } && noWords.none { t.contains(it) } } }
                     .minByOrNull { n -> n.getBoundsInScreen(q); kotlin.math.abs(q.centerY() - r.centerY()) * 3 + kotlin.math.abs(q.centerX() - r.right) }
-                    ?: return false
+                    ?: return f.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 return b.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
             var x: AccessibilityNodeInfo? = f
             while (x != null && !x.isClickable) x = x.parent
             return (x ?: f).performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
-        val cands = all.filter { it.isFocusable }
-        if (f == null) return cands.firstOrNull()?.performAction(AccessibilityNodeInfo.ACTION_FOCUS) == true
+        // on the player's progress line left and right rewind, like with a remote
+        if ((code == 21 || code == 22) && f != null && playerBar() && ((f.className ?: "").contains("SeekBar") || (f.viewIdResourceName ?: "").contains("progress"))) {
+            android.util.Log.i("GlassAI", "arrow in the player: " + seek(if (code == 21) -10 else 10, null)); return true
+        }
+        if (f == null) return all.any { it.isFocusable && it.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } || middle()
+        // the app's own idea of "next that way", the same as for a remote; it also knows items just off the screen
+        val dir = when (code) { 19 -> View.FOCUS_UP; 20 -> View.FOCUS_DOWN; 21 -> View.FOCUS_LEFT; 22 -> View.FOCUS_RIGHT; else -> return false }
+        fun native(): Boolean {
+            val from = focusNow() ?: return false
+            val to = try { from.focusSearch(dir) } catch (e: Exception) { null } ?: return false
+            return to != from && to.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
+        if (native()) return true
+        // at the edge of a list: scroll it and try again
+        var sc: AccessibilityNodeInfo? = f.parent
+        val act = if (code == 20 || code == 22) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        var depth = 0
+        while (sc != null && depth++ < 25) {
+            if (sc.isScrollable) {
+                val ci = sc.collectionInfo
+                val sideways = ci != null && ci.rowCount == 1 && ci.columnCount > 1
+                if (sideways == (code == 21 || code == 22) && sc.performAction(act)) { Thread.sleep(350); if (native()) return true; break }
+            }
+            sc = sc.parent
+        }
+        // the nearest focusable item by its place on the screen
         f.getBoundsInScreen(r)
-        val best = cands.filter { it != f }.mapNotNull { n ->
+        return all.filter { it.isFocusable && it != f }.mapNotNull { n ->
             n.getBoundsInScreen(q)
             val dx = q.centerX() - r.centerX(); val dy = q.centerY() - r.centerY()
             val (main, side) = when (code) { 19 -> -dy to dx; 20 -> dy to dx; 21 -> -dx to dy; else -> dx to dy }
             if (main <= 4) null else n to (main + 2 * kotlin.math.abs(side))
-        }.minByOrNull { it.second }?.first ?: return false
-        return best.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }.sortedBy { it.second }.take(4).any { it.first.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
     }
+    private fun focusNow(): AccessibilityNodeInfo? = try { dropCache(); findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.refresh() } } catch (e: Exception) { null }
 
     fun keyboardShown() = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD } } catch (e: Exception) { false }
     /** All visible text under a node, joined (a card: title, episodes, rating). */
@@ -1078,8 +1170,27 @@ class GlassAccess : AccessibilityService() {
     private fun iconName(x: AccessibilityNodeInfo): String? =
         if (!clickable(x)) null else x.viewIdResourceName?.substringAfter(":id/")?.replace('_', ' ')?.trim()?.takeIf { it.isNotEmpty() }?.let { "icon $it" }
 
+    /**
+     * Android keeps a copy of the screen's nodes for a service. On some boxes (Android 9) it goes stale: several items
+     * "focused" at once, an old page after a click. Forget it before every look at the screen.
+     * cacheWay: how it is dropped on this device (shown by remote help "info").
+     */
+    @Volatile var cacheWay = "?"; private set
+    private fun dropCache() {
+        if (cacheWay == "refresh") return
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) { clearCache(); cacheWay = "api"; return }
+            val k = Class.forName("android.view.accessibility.AccessibilityInteractionClient")
+            k.getMethod("clearCache").invoke(k.getMethod("getInstance").invoke(null)); cacheWay = "client"
+        } catch (e: Throwable) { cacheWay = "refresh" }   // hidden call not allowed here: every node is re-read instead
+    }
+    /** The node as it is now; null when it is gone. */
+    private fun fresh(x: AccessibilityNodeInfo?): AccessibilityNodeInfo? =
+        if (x == null || cacheWay != "refresh") x else if (try { x.refresh() } catch (e: Exception) { false }) x else null
+
     /** The app windows on screen, topmost first: a dropdown or dialog is its own window above the app (seasons, voice-overs). */
     private fun appRoots(): List<AccessibilityNodeInfo> {
+        dropCache()
         val ws = try { windows } catch (e: Exception) { emptyList() }
         val r = ws.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
             .sortedByDescending { it.layer }.mapNotNull { it.root }.filter { it.packageName != packageName }
@@ -1182,8 +1293,9 @@ class GlassAccess : AccessibilityService() {
     fun dump(): String {
         val roots = appRoots(); val root = roots.firstOrNull() ?: return "no window"
         val sb = StringBuilder("App: ${root.packageName}\n"); var n = 0
-        fun walk(x: AccessibilityNodeInfo?) {
-            if (x == null || n > 90 || sb.length > 4500) return
+        fun walk(x0: AccessibilityNodeInfo?) {
+            if (n > 90 || sb.length > 4500) return
+            val x = fresh(x0) ?: return
             if (!x.isVisibleToUser) return
             val own = (x.text ?: x.contentDescription ?: (if (android.os.Build.VERSION.SDK_INT >= 26) x.hintText else null))?.toString()?.replace('\n', ' ')?.trim()?.take(80)
             // a clickable card with texts inside: one line, so the model can click it by any of its words
@@ -1231,14 +1343,86 @@ class GlassAccess : AccessibilityService() {
             Shell.key(this, KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1500)
         }
     }
-    fun click(q: String): String {
+    /**
+     * A side menu without adb (HDrezka on TV boxes): focus unfolds it, then a click opens the item. A tap would only drop the focus.
+     * Nothing changes at all = the app's menu is stuck (it remembers "open" from its last window): restart the app, then once more.
+     * null: the menu did not react, the caller goes on with the usual ways.
+     */
+    private fun menuNoAdb(c: AccessibilityNodeInfo, before: String, retry: String?): String? {
+        fun plain(d: String) = d.replace("[focused]", "").replace("[selected]", "")
+        /** Waits until the screen differs from [was] and stands still. */
+        fun changed(was: String, ms: Long): Boolean {
+            val end = System.currentTimeMillis() + ms; var last = ""
+            while (System.currentTimeMillis() < end) { Thread.sleep(250); val d = plain(dump()); if (d != was && d == last) return true; last = d }
+            return false
+        }
+        val name = allText(c).ifEmpty { iconName(c) ?: "" }.take(80); val was = plain(before)
+        c.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (changed(was, 1500)) {
+            // unfolded: the item itself now
+            val open = plain(dump()); c.refresh(); c.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            return if (changed(open, 3000)) "clicked: $name" else null
+        }
+        c.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (changed(was, 1500)) {
+            if (menuFocus() == null) return "clicked: $name"
+            val open = plain(dump()); c.refresh(); c.performAction(AccessibilityNodeInfo.ACTION_CLICK); changed(open, 3000)
+            return "clicked: $name"
+        }
+        val pkg = c.packageName?.toString() ?: return null
+        if (retry == null || pkg == packageName || (lastRestart[pkg] ?: 0L) > System.currentTimeMillis() - 60_000) return null
+        lastRestart[pkg] = System.currentTimeMillis()
+        android.util.Log.i("GlassAI", "menu of $pkg does not react, restarting the app")
+        if (!restartApp(pkg)) return null
+        return click(retry, again = true)
+    }
+    private val lastRestart = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val clock = Regex("(^|\\s)\\d{1,2}:\\d\\d(:\\d\\d)?(\\s|$)")
+    /** The player's controls are on screen: times of the film among the texts. */
+    fun playerBar() = dump().lines().drop(1).count { !it.startsWith("[") && clock.containsMatchIn(it) } >= 1
+    /** A film player: almost nothing on screen, or its controls. */
+    fun inPlayer() = dump().lines().count { it.isNotBlank() } <= 4 || playerBar()
+    /** Back until the film's player is closed (the first Back may only hide its controls). */
+    fun leavePlayer() {
+        val pkg = rootInActiveWindow?.packageName ?: return
+        for (i in 0 until 3) {
+            if (!inPlayer() || rootInActiveWindow?.packageName != pkg) return
+            performGlobalAction(GLOBAL_ACTION_BACK); Thread.sleep(1300)
+        }
+    }
+    /** Closes an app without adb (Home, then out of memory) and opens it again; waits for its screen. */
+    fun restartApp(pkg: String): Boolean {
+        val i = packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        // an open film player would stay behind as a separate window and come back instead of the next film
+        if (rootInActiveWindow?.packageName == pkg && !Shell.available(this)) leavePlayer()
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        // Android kills only what has really left the screen: wait for that, and ask more than once
+        val gone = System.currentTimeMillis() + 6000
+        while (System.currentTimeMillis() < gone) { Thread.sleep(200); if (OwnKeys.front && rootInActiveWindow?.packageName == packageName) break }
+        if (Shell.run(this, "am force-stop $pkg") == null) {
+            val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            repeat(3) { Thread.sleep(900); am.killBackgroundProcesses(pkg) }
+        }
+        Thread.sleep(500)
+        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val end = System.currentTimeMillis() + 15_000; var last = ""; var same = 0
+        while (System.currentTimeMillis() < end) {
+            Thread.sleep(400); val d = dump()
+            if (d.startsWith("App: $pkg") && d.lines().size > 6 && d == last) { if (++same >= 2) return true } else same = 0
+            last = d
+        }
+        return last.startsWith("App: $pkg")
+    }
+    fun click(q: String, again: Boolean = false): String {
+        val retry = if (again) null else q
         val roots = appRoots(); if (roots.isEmpty()) return "no window"; var layer = 0
         fun norm(s: String) = s.lowercase().replace('ё', 'е').replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
         val want = norm(q); if (want.isEmpty()) return "empty text"
         val words = want.split(' ')
         var best: AccessibilityNodeInfo? = null; var bestScore = Int.MAX_VALUE
-        fun walk(x: AccessibilityNodeInfo?) {
-            if (x == null || !x.isVisibleToUser) return
+        fun walk(x0: AccessibilityNodeInfo?) {
+            val x = fresh(x0) ?: return
+            if (!x.isVisibleToUser) return
             val own = norm((x.text ?: x.contentDescription)?.toString() ?: "")
             val full = if (card(x)) norm(allText(x)) else own.ifEmpty { iconName(x)?.let { norm(it) } ?: "" }
             val hit = words.all { it in full }
@@ -1258,6 +1442,7 @@ class GlassAccess : AccessibilityService() {
         var c: AccessibilityNodeInfo? = b
         while (c != null && !c.isClickable) c = c.parent
         val before = if (Shell.available(this)) null else dump()
+        if (before != null && c != null && sideMenu(c)) menuNoAdb(c, before, retry)?.let { return it }
         if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_FOCUS).let { c.performAction(AccessibilityNodeInfo.ACTION_CLICK) }) {
             // without adb: TV menus often ignore an accessibility click (only focus moves). Nothing changed -> a real tap on it.
             if (before != null) {

@@ -259,7 +259,7 @@ object Remote {
                     synchronized(lock) { val until = System.currentTimeMillis() + 240_000; while (ans == null && System.currentTimeMillis() < until) lock.wait(5000) }
                     JSONObject().put("answer", ans ?: "…")
                 }
-                "key" -> tools.call("key", JSONObject().put("name", m.optString("name")))
+                "key" -> tools.call("key", JSONObject().put("name", m.optString("name")).put("quick", true))
                 "type" -> tools.call("type_text", JSONObject().put("text", m.optString("text").take(300)).put("submit", m.optBoolean("submit")))
                 "apps" -> JSONObject().put("apps", JSONArray().apply {
                     val pm = ctx.packageManager

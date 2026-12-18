@@ -145,7 +145,7 @@ object Help {
                 .put("acc_services", android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES))
                 .put("acc_bound", (ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager)
                     .getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).joinToString { it.id })
-                .put("acc_connects", GlassAccess.connects).put("acc_log", GlassAccess.lifeLog)
+                .put("acc_cache", GlassAccess.inst?.cacheWay).put("acc_connects", GlassAccess.connects).put("acc_log", GlassAccess.lifeLog)
                 .put("foreground", GlassAccess.inst?.foreground() ?: "").put("free_mb", Installer.freeBytes(ctx) shr 20).put("ram_mb", Installer.ramMb(ctx))
                 .put("stock_launchers", JSONArray(GlassAccess.stockLaunchers(ctx).toList())).put("help_until", java.util.Date(until(ctx)).toString())
                 .put("dns_github", try { java.net.InetAddress.getByName("github.com").hostAddress } catch (e: Exception) { "FAIL " + e.javaClass.simpleName })
