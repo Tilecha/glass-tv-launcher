@@ -42,6 +42,8 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
     val name get() = host.substringBefore('.').let { if (it == "broker" || it == "public") host.split('.')[1] else it }
     @Volatile var lastError = ""
     @Volatile var received = 0
+    @Volatile var packets = 0
+    @Volatile var lastIn = 0L
     @Volatile var onConnect: ((Mqtt) -> Unit)? = null
 
     fun start(): Mqtt {
@@ -102,12 +104,14 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
         }
         while (alive) {
             val (hh, b) = read(i)
+            packets++; lastIn = System.currentTimeMillis()
             if (hh shr 4 != 3) continue   // only PUBLISH matters (SUBACK, PINGRESP are skipped)
             val tl = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
             var p = 2 + tl
             if ((hh shr 1) and 3 > 0) p += 2   // a packet id with QoS 1/2
             if (p <= b.size) received++
-            if (p <= b.size) try { onMessage(String(b, p, b.size - p)) } catch (e: Exception) { }
+            // handled off the reading thread: a slow handler must never stop the link from reading
+            if (p <= b.size) { val msg = String(b, p, b.size - p); thread(name = "mqtt-msg") { try { onMessage(msg) } catch (e: Throwable) { } } }
         }
     }
 

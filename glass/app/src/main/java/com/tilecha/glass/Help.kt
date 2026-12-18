@@ -39,8 +39,8 @@ object Help {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
     fun until(ctx: Context) = prefs(ctx).getLong("help_until", 0)
     fun active(ctx: Context) = prefs(ctx).getString("help_key", null) != null && System.currentTimeMillis() < until(ctx)
-    fun status(): String = links.joinToString("  ") { (if (it.connected) "✓ " else "✗ ") + it.name + " (" + it.received + ")" + (if (!it.connected && it.lastError.isNotEmpty()) ": " + it.lastError else "") } +
-        (if (Fresh.lastDrop.isNotEmpty()) "  · отброшено: " + Fresh.lastDrop else "")
+    fun status(): String = links.joinToString("  ") { (if (it.connected) "✓ " else "✗ ") + it.name + " (" + it.received + "/" + it.packets + (if (it.lastIn > 0) " " + (System.currentTimeMillis() - it.lastIn) / 1000 + "с" else "") + ")" + (if (!it.connected && it.lastError.isNotEmpty()) ": " + it.lastError else "") } +
+        (if (Fresh.lastDrop.isNotEmpty()) "  · отброшено: " + Fresh.lastDrop else "") + (if (lastWhy.isNotEmpty()) "  · посл: $lastWhy" else "")
     /** A short stable id of this device (ANDROID_ID), so commands can be addressed when one key is on several devices. */
     fun devId(ctx: Context): String = (android.provider.Settings.Secure.getString(ctx.contentResolver, android.provider.Settings.Secure.ANDROID_ID) ?: "x").take(8)
     fun hasKey(ctx: Context) = prefs(ctx).getString("help_key", null) != null
@@ -110,20 +110,23 @@ object Help {
         return if (!t.isNullOrEmpty() && !k.isNullOrEmpty() && t.length >= 16 && k.length >= 40) t to k else null
     }
 
+    @Volatile var lastWhy = ""
     private fun incoming(ctx: Context, key: ByteArray, sealed: String) {
-        if (!active(ctx)) return
-        val m = Remote.open(key, sealed) ?: return
+        if (!active(ctx)) { lastWhy = "off"; return }
+        val m = Remote.open(key, sealed) ?: run { lastWhy = "чужой ключ"; return }
         if (m.optString("from") != "help") return
+        lastWhy = "cmd " + m.optString("cmd")
         // one key may be on several devices: a command with "dev" is only for that one
         m.optString("dev").takeIf { it.isNotEmpty() }?.let { if (it != devId(ctx)) return }
         val id = m.optString("id"); val ts = m.optLong("ts")
         // a TV box without a clock battery may live in another year: then the time check would drop everything
-        if (id.isEmpty() || !Fresh.ok(ctx, "help", ts, 300_000) || !synchronized(seen) { seen.add(id) }) return
+        if (id.isEmpty() || !Fresh.ok(ctx, "help", ts, 300_000) || !synchronized(seen) { seen.add(id) }) { lastWhy += " (пропущено)"; return }
         synchronized(seen) { while (seen.size > 300) seen.remove(seen.first()) }
         thread {
             val out = try { handle(ctx, m) } catch (e: Throwable) { JSONObject().put("error", e.toString().take(300)) }
             val reply = Remote.seal(key, out.put("from", "tv").put("re", id).put("ts", System.currentTimeMillis()))
-            links.forEach { it.publish(reply) }
+            val sent = links.count { it.publish(reply) }
+            lastWhy = "ответ " + m.optString("cmd") + " → $sent"
         }
     }
 
