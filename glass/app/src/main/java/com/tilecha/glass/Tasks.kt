@@ -333,6 +333,8 @@ class TaskActivity : Activity() {
         private var pulseUntil = 0L
         fun bind(row: Procs.Row) {
             r = row
+            // the row is drawn by hand: say it to the assistant, remote help and screen readers
+            bar.contentDescription = "${row.label} · ${L(row.cat.ru, row.cat.uk)} · ${mbText(row.mb)}"
             if (row.pkg != iconPkg) { iconPkg = row.pkg; icon = row.pkg?.let { try { packageManager.getApplicationIcon(it) } catch (e: Exception) { null } } }
             invalidate()
         }

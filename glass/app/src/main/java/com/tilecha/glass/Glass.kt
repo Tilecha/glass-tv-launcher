@@ -727,10 +727,12 @@ class Tile(ctx: Context, val kind: Kind, private val s: Float) : View(ctx) {
         buildMesh(w, h)
         val k = focusAmount
         for (j in mTex.indices) mTex[j] = mVerts[j] + mOff0[j] + (mOff1[j] - mOff0[j]) * k
-        clipP.reset(); clipP.addRoundRect(rect, radius, radius, Path.Direction.CW)
-        c.save(); c.clipPath(clipP)
-        Backdrop.refractUnder(this, c, mVerts, mTex, mIdx)
-        c.restore()
+        if (android.os.Build.VERSION.SDK_INT < 26) Backdrop.fillUnder(this, c, rect, radius) else {
+            clipP.reset(); clipP.addRoundRect(rect, radius, radius, Path.Direction.CW)
+            c.save(); c.clipPath(clipP)
+            Backdrop.refractUnder(this, c, mVerts, mTex, mIdx)
+            c.restore()
+        }
         // darken a touch on the side away from the light, then add the exact baked light layer
         val iw = w.toInt(); val ih = h.toInt()
         if (iw > 1 && ih > 1) {
@@ -765,29 +767,24 @@ class Tile(ctx: Context, val kind: Kind, private val s: Float) : View(ctx) {
             c.drawRoundRect(rect, radius, radius, paint)
         }
         if (sheen in 0f..1f) {
-            shape.reset(); shape.addRoundRect(rect, radius, radius, Path.Direction.CW)
-            c.save(); c.clipPath(shape)
             val x = -w + sheen * 2.6f * w
             paint.shader = LinearGradient(x, 0f, x + w * .5f, h, intArrayOf(0, 0x55FFFFFF, 0), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
-            c.drawRect(rect, paint); paint.shader = null
-            c.restore()
+            c.drawRoundRect(rect, radius, radius, paint); paint.shader = null
         }
     }
 
     /** Cheap fallback glass (dialogs, or when the GPU renderer is off). */
     private fun drawBody(c: Canvas, w: Float, h: Float, f: Boolean, chipLike: Boolean) {
-        shape.reset(); shape.addRoundRect(rect, radius, radius, Path.Direction.CW)
-        c.save(); c.clipPath(shape)
-
+        // no clipPath: Android 7 does not scale a path clip with the focused tile, so its right and bottom edge were cut off
         // 1. glass body
-        if (Backdrop.glassEnabled) Backdrop.drawUnder(this, c)
-        else { paint.color = 0xCC1A2026.toInt(); c.drawRect(rect, paint) }
+        if (Backdrop.glassEnabled) Backdrop.blurUnder(this, c, rect, radius)
+        else { paint.color = 0xCC1A2026.toInt(); c.drawRoundRect(rect, radius, radius, paint) }
         if (chipLike && f) {
-            paint.shader = null; paint.color = 0xE6F4F1EA.toInt(); c.drawRect(rect, paint)
+            paint.shader = null; paint.color = 0xE6F4F1EA.toInt(); c.drawRoundRect(rect, radius, radius, paint)
         } else {
             paint.shader = LinearGradient(0f, 0f, w, h,
                 if (f) 0x66FFFFFF else 0x33FFFFFF, if (f) 0x24FFFFFF else 0x0DFFFFFF, Shader.TileMode.CLAMP)
-            c.drawRect(rect, paint)
+            c.drawRoundRect(rect, radius, radius, paint)
         }
         // 2. colour light from the corner (app colour)
         if (!chipLike) {
@@ -795,19 +792,18 @@ class Tile(ctx: Context, val kind: Kind, private val s: Float) : View(ctx) {
             val cy = if (kind == Kind.FAV) 0f else h / 2
             val rr = if (kind == Kind.FAV) w * 1.15f else w * .75f
             paint.shader = RadialGradient(cx, cy, rr, intArrayOf((tint and 0xFFFFFF) or (if (f) 0xB0000000.toInt() else 0x90000000.toInt()), tint and 0xFFFFFF), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
-            c.drawRect(rect, paint)
+            c.drawRoundRect(rect, radius, radius, paint)
         }
         // 3. specular highlight along the top
         paint.shader = LinearGradient(0f, 0f, 0f, h * .55f, if (chipLike && f) 0 else 0x40FFFFFF, 0, Shader.TileMode.CLAMP)
-        c.drawRect(rect, paint)
+        c.drawRoundRect(rect, radius, radius, paint)
         // 4. sheen sweep on focus
         if (sheen in 0f..1f) {
             val x = -w + sheen * 2.6f * w
             paint.shader = LinearGradient(x, 0f, x + w * .5f, h, intArrayOf(0, 0x55FFFFFF, 0), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
-            c.drawRect(rect, paint)
+            c.drawRoundRect(rect, radius, radius, paint)
         }
         paint.shader = null
-        c.restore()
 
         // 5. rim
         border.strokeWidth = (if (f) 3f else 1.5f) * s

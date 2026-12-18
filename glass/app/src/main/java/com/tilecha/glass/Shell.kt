@@ -19,7 +19,7 @@ object Shell {
         if (System.currentTimeMillis() < downUntil) return null
         repeat(2) {
             try {
-                val d = conn ?: Dadb.create("127.0.0.1", 5555, keys(ctx)).also { conn = it }
+                val d = conn ?: opened(ctx) ?: return null
                 return d.shell(cmd).allOutput
             } catch (e: Throwable) {
                 if (generateSequence(e) { it.cause }.any { it is java.net.ConnectException }) { downUntil = System.currentTimeMillis() + 60_000; return null }
@@ -28,6 +28,18 @@ object Shell {
                 conn = null
             }
         }
+        return null
+    }
+
+    /** A new link, or null within 6 s. Some boxes accept the connection and never answer: without the limit every caller waited behind that one for good. */
+    private fun opened(ctx: Context): Dadb? {
+        val q = java.util.concurrent.LinkedBlockingQueue<Any>()
+        kotlin.concurrent.thread(isDaemon = true, name = "adb-open") {
+            try { val d = Dadb.create("127.0.0.1", 5555, keys(ctx)); d.shell("echo ok"); q.add(d) } catch (e: Throwable) { q.add(e) }
+        }
+        val r = q.poll(6, java.util.concurrent.TimeUnit.SECONDS)
+        if (r is Dadb) { conn = r; return r }
+        downUntil = System.currentTimeMillis() + if (r == null) 600_000 else 60_000
         return null
     }
 

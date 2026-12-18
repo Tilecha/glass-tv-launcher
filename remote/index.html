@@ -261,6 +261,8 @@ async function send(cmd, args = {}, timeout = 15000, file = null) {
     }
     const mm = await seal(tv, Object.assign({ from: "app", id, ts: Date.now(), cmd }, args));
     sent = links.filter(l => l.publish(mm)).length;
+    // the same message every 4 s until answered: a TV with a poor connection hears it when its link is back (repeats are dropped by id)
+    if (tv.mqtt) { const rep = setInterval(() => { if (!waiting[id]) clearInterval(rep); else links.forEach(l => l.publish(mm)); }, 4000); }
     if (sent && tv.mqtt) return p;   // known to listen there: ntfy is not needed
     if (file && sent) return p;
   }

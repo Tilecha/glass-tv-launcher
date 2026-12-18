@@ -39,6 +39,8 @@ object Remote {
     @Volatile private var running = false
     @Volatile private var gen = 0
     private val seen = LinkedHashSet<String>()
+    /** The last answers by command id: the phone repeats a command until answered, and the answer itself may have been lost. */
+    private val answers = object : LinkedHashMap<String, String>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 30 }
     private val rnd = SecureRandom()
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
@@ -143,7 +145,12 @@ object Remote {
         val m = open(key, sealed) ?: return
         if (m.optString("from") != "app") return
         val id = m.optString("id"); val ts = m.optLong("ts")
-        if (id.isEmpty() || !Fresh.ok(app, "rc", ts, 120_000) || !synchronized(seen) { seen.add(id) }) return
+        if (id.isEmpty() || !Fresh.ok(app, "rc", ts, 120_000)) return
+        if (!synchronized(seen) { seen.add(id) }) {
+            // every broker brings its own copy at once; a copy seconds after the answer = the phone did not get it
+            if (via == "mqtt") synchronized(answers) { answers[id] }?.let { a -> links.forEach { it.publish(a) } }
+            return
+        }
         synchronized(seen) { while (seen.size > 400) seen.remove(seen.first()) }
         if (att != null) m.put("_att", att)
         m.put("_via", via)
@@ -181,6 +188,7 @@ object Remote {
     private fun reply(topic: String, key: ByteArray, re: String, data: JSONObject, via: String = "ntfy") {
         if (via == "mqtt") {
             val sealed = seal(key, data.put("from", "tv").put("re", re).put("ts", System.currentTimeMillis()))
+            synchronized(answers) { answers[re] = sealed }
             if (links.count { it.publish(sealed) } > 0) return
         }
         try {

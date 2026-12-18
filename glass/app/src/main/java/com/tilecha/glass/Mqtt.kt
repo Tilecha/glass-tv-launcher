@@ -35,6 +35,10 @@ object Fresh {
 }
 
 class Mqtt(private val host: String, private val port: Int, private val topic: String, private val user: String? = null, private val onMessage: (String) -> Unit) {
+    companion object {
+        /** Pause between pings, for all links: 8 s, and 2 s for good once a link went silent on this network. */
+        @Volatile private var pingMs = 8_000L
+    }
     @Volatile private var alive = true
     @Volatile private var out: OutputStream? = null
     @Volatile private var sock: java.net.Socket? = null
@@ -43,15 +47,17 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
     @Volatile var lastError = ""
     @Volatile var received = 0
     @Volatile var packets = 0
+    @Volatile var sessions = 0
+    @Volatile var lastEnd = ""
     @Volatile var lastIn = 0L
     @Volatile var onConnect: ((Mqtt) -> Unit)? = null
 
     fun start(): Mqtt {
         thread(name = "mqtt-$host") {
             while (alive) {
-                try { session() } catch (e: Exception) { lastError = (e.message ?: e.javaClass.simpleName).take(60); android.util.Log.i("Glass", "mqtt $host: ${e.message}") }
+                try { sessions++; session(); lastEnd = lastError } catch (e: Exception) { lastEnd = e.toString().take(80); lastError = (e.message ?: e.javaClass.simpleName).take(60); android.util.Log.i("Glass", "mqtt $host: ${e.message}") }
                 out = null; try { sock?.close() } catch (e: Exception) { }
-                if (alive) try { Thread.sleep(5000) } catch (e: InterruptedException) { }
+                if (alive) try { Thread.sleep(if (lastError == "тишина") 500 else 5000) } catch (e: InterruptedException) { }
             }
         }
         return this
@@ -113,10 +119,10 @@ class Mqtt(private val host: String, private val port: Int, private val topic: S
             // send what is waiting, then wait for the next packet in short steps (only this thread touches the socket)
             while (true) { val (t, body) = outQ.poll() ?: break; packet(o, t, body) }
             val now = System.currentTimeMillis()
-            // often: some home routers forget a quiet connection after ~10-20 s, and then nothing reaches the TV any more
-            if (now - lastPing >= 8_000) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush(); lastPing = now }
-            // every ping gets an answer: nothing at all for 30 s = a silently dead link, start over
-            if (now - lastIn > 30_000) { lastError = "тишина 30 с"; android.util.Log.i("Glass", "mqtt $host: silent, reconnect"); return }
+            // some networks forget a connection after under 5 s of quiet (measured on a TV box: answers after 3 s pauses, none after 5 s)
+            if (now - lastPing >= pingMs) { o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush(); lastPing = now }
+            // every ping gets an answer: nothing at all for that long = a silently dead link, start over
+            if (now - lastIn > pingMs * 2 + 4_000) { pingMs = 2_000; lastError = "тишина"; android.util.Log.i("Glass", "mqtt $host: silent, reconnect"); return }
             s.soTimeout = 300
             val first = try { i.readUnsignedByte() } catch (e: java.net.SocketTimeoutException) { continue }
             s.soTimeout = 20_000

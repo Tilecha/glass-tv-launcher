@@ -35,6 +35,7 @@ object Help {
     @Volatile private var links: List<Mqtt> = emptyList()
     @Volatile private var runningTopic: String? = null
     private val seen = LinkedHashSet<String>()
+    private val answers = object : LinkedHashMap<String, String>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>?) = size > 10 }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
     fun until(ctx: Context) = prefs(ctx).getLong("help_until", 0)
@@ -120,11 +121,12 @@ object Help {
         m.optString("dev").takeIf { it.isNotEmpty() }?.let { if (it != devId(ctx)) return }
         val id = m.optString("id"); val ts = m.optLong("ts")
         // a TV box without a clock battery may live in another year: then the time check would drop everything
-        if (id.isEmpty() || !Fresh.ok(ctx, "help", ts, 300_000) || !synchronized(seen) { seen.add(id) }) { lastWhy += " (пропущено)"; return }
+        if (id.isEmpty() || !Fresh.ok(ctx, "help", ts, 300_000) || !synchronized(seen) { seen.add(id) }) { synchronized(answers) { answers[id] }?.let { a -> links.forEach { it.publish(a) } }; lastWhy += " (пропущено)"; return }
         synchronized(seen) { while (seen.size > 300) seen.remove(seen.first()) }
         thread {
             val out = try { handle(ctx, m) } catch (e: Throwable) { JSONObject().put("error", e.toString().take(300)) }
             val reply = Remote.seal(key, out.put("from", "tv").put("re", id).put("ts", System.currentTimeMillis()))
+            synchronized(answers) { answers[id] = reply }
             val sent = links.count { it.publish(reply) }
             lastWhy = "ответ " + m.optString("cmd") + " → $sent"
         }
@@ -171,6 +173,38 @@ object Help {
                 ui.post { AiSession.ask(m.optString("text").take(500), null) { a -> synchronized(lock) { ans = a; lock.notifyAll() } } }
                 synchronized(lock) { val until = System.currentTimeMillis() + 240_000; while (ans == null && System.currentTimeMillis() < until) lock.wait(5000) }
                 JSONObject().put("answer", ans ?: "…").put("ms", System.currentTimeMillis() - t0)
+            }
+            // how good this device's internet is: connection times to fixed addresses, and the link counters
+            "net" -> {
+                val r = JSONArray()
+                for ((h, port) in listOf("1.1.1.1" to 443, "8.8.8.8" to 443, "140.82.121.4" to 443)) repeat(5) {
+                    val t = System.currentTimeMillis()
+                    r.put(try { java.net.Socket().use { it.connect(java.net.InetSocketAddress(h, port), 5000) }; "$h ${System.currentTimeMillis() - t}" } catch (e: Exception) { "$h FAIL ${e.javaClass.simpleName} ${System.currentTimeMillis() - t}" })
+                }
+                val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val nets = cm.allNetworks.joinToString { n -> cm.getNetworkCapabilities(n).toString().take(160) }
+                val t = System.currentTimeMillis(); val a = Shell.available(ctx)
+                JSONObject().put("tcp_ms", r).put("nets", nets).put("links", status()).put("shell", "$a ${System.currentTimeMillis() - t} ms")
+                    .put("reconnects", links.joinToString { it.name + "=" + it.sessions + " " + it.lastEnd })
+            }
+            // one plain link to a broker, pings after growing pauses: shows when exactly answers stop coming
+            "nettest" -> {
+                val host = m.optString("host", "broker.emqx.io").takeIf { h -> BROKERS.any { it.first == h } } ?: "broker.emqx.io"
+                val r = JSONArray(); val t0 = System.currentTimeMillis(); fun at() = System.currentTimeMillis() - t0
+                try { java.net.Socket().use { k ->
+                    k.connect(java.net.InetSocketAddress(host, 1883), 10000); k.soTimeout = 4000; k.tcpNoDelay = true
+                    r.put("connected ${at()} local=${k.localAddress.hostAddress}")
+                    val o = k.getOutputStream(); val i = k.getInputStream()
+                    val id = "glass-nt-" + (0..7).map { "0123456789abcdef".random() }.joinToString("")
+                    val body = byteArrayOf(0, 4) + "MQTT".toByteArray() + byteArrayOf(4, 2, 0, 60, 0, id.length.toByte()) + id.toByteArray()
+                    o.write(byteArrayOf(0x10, body.size.toByte()) + body); o.flush()
+                    val b = ByteArray(64); r.put("connack n=${i.read(b)} ${at()}")
+                    for (pause in listOf(0, 1, 1, 2, 3, 5, 8, 8)) {
+                        Thread.sleep(pause * 1000L); val s = at(); o.write(byteArrayOf(0xC0.toByte(), 0)); o.flush()
+                        r.put("pause ${pause}s ping@$s " + try { "n=${i.read(b)} +${at() - s}ms" } catch (e: java.net.SocketTimeoutException) { "NO ANSWER" })
+                    }
+                } } catch (e: Throwable) { r.put("${at()} $e") }
+                JSONObject().put("test", r)
             }
             // connected input devices (remote, air mouse dongle): name, sources, enabled
             "inputs" -> {
