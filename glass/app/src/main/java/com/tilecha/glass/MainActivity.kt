@@ -232,7 +232,7 @@ class MainActivity : Activity() {
         dlg = GlassDialog(this, S).apply {
             onOpened = { blockBehind(true) }
             // the tile the menu was opened from may be gone (rows rebuilt meanwhile): then the first favourite takes the focus
-            onClosed = { blockBehind(false); root.post { if (!dlg.isOpen && currentFocus?.isAttachedToWindow != true) { curRow = 0; animScroll(scroll, 0, false); toFav() } } }
+            onClosed = { blockBehind(false); root.post { if (!dlg.isOpen && lostFocus()) { curRow = 0; animScroll(scroll, 0, false); toFav() } } }
         }
         root.addView(dlg, FrameLayout.LayoutParams(-1, -1))
         saver = SaverView(this, S).apply { visibility = View.GONE }
@@ -446,6 +446,8 @@ class MainActivity : Activity() {
         val target = if (row < 2) 0 else (rows.getChildAt(row)?.top ?: 0) - d(30)
         animScroll(scroll, maxOf(0, target), false)
     }
+    /** Nothing useful has the focus: none at all, or a scroll container that took it when its tile was removed. */
+    private fun lostFocus() = (currentFocus as? Tile)?.isAttachedToWindow != true
     /** Focus to the favourite the user came from, if it is still on screen, else the first one. */
     private fun toFav() { (lastFav?.takeIf { it.isAttachedToWindow } ?: firstFav)?.requestFocus() }
     private fun toTop() { curRow = 0; animScroll(scroll, 0, false); toFav() }
@@ -1131,6 +1133,7 @@ class MainActivity : Activity() {
         if (e.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST) { if (e.action == KeyEvent.ACTION_UP) openAi(true); return true }
         if (dlg.isOpen) { if (dlg.onKey(e)) return true; return super.dispatchKeyEvent(e) }
         if (saver.visibility == View.VISIBLE) { if (e.action == KeyEvent.ACTION_UP) hideSaver(); return true }
+        if (e.action == KeyEvent.ACTION_DOWN && e.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT && lostFocus()) { curRow = 0; animScroll(scroll, 0, false); toFav(); return true }
         if (e.action == KeyEvent.ACTION_DOWN && headerNav(e.keyCode)) return true
         if (e.action == KeyEvent.ACTION_DOWN) {
             when (e.keyCode) {
