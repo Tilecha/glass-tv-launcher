@@ -20,7 +20,9 @@ object Shell {
         repeat(2) {
             try {
                 val d = conn ?: opened(ctx) ?: return null
-                return d.shell(cmd).allOutput
+                // streaming an APK from a stick is slow; anything else answers in seconds or never
+                return limited(if ("install" in cmd) 300 else 30) { d.shell(cmd).allOutput }
+            } catch (e: java.util.concurrent.TimeoutException) { hung(cmd); return null
             } catch (e: Throwable) {
                 if (generateSequence(e) { it.cause }.any { it is java.net.ConnectException }) { downUntil = System.currentTimeMillis() + 60_000; return null }
                 android.util.Log.w("Glass", "shell: $cmd", e)
@@ -29,6 +31,19 @@ object Shell {
             }
         }
         return null
+    }
+
+    /** Runs [f] on its own thread for at most [sec] seconds: a half-dead link never answers and never fails, and everybody else waits for the lock. */
+    private fun <T> limited(sec: Long, f: () -> T): T {
+        val t = java.util.concurrent.FutureTask(f)
+        kotlin.concurrent.thread(isDaemon = true, name = "adb-cmd") { t.run() }
+        try { return t.get(sec, java.util.concurrent.TimeUnit.SECONDS) } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
+    }
+    /** The link stopped answering: drop it and leave it alone for 10 minutes, the callers go their way without adb. */
+    private fun hung(what: String) {
+        android.util.Log.w("Glass", "shell: link hangs on ${what.take(60)}")
+        val c = conn; conn = null; downUntil = System.currentTimeMillis() + 600_000
+        kotlin.concurrent.thread(isDaemon = true) { try { c?.close() } catch (x: Throwable) { } }
     }
 
     /** A new link, or null within 6 s. Some boxes accept the connection and never answer: without the limit every caller waited behind that one for good. */
@@ -83,7 +98,8 @@ object Shell {
         repeat(2) {
             try {
                 val d = conn ?: opened(ctx) ?: return "no adb link"
-                d.install(f, "-r", "-g"); return null
+                limited(120) { d.install(f, "-r", "-g") }; return null
+            } catch (e: java.util.concurrent.TimeoutException) { hung("install ${f.name}"); return "no adb link"
             } catch (e: Throwable) {
                 android.util.Log.w("Glass", "install ${f.name}", e)
                 if (e.message?.contains("INSTALL_") == true) return e.message
