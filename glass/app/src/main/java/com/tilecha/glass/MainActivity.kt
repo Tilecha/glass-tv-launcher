@@ -231,7 +231,8 @@ class MainActivity : Activity() {
         root.addView(launchView, FrameLayout.LayoutParams(-1, -1))
         dlg = GlassDialog(this, S).apply {
             onOpened = { blockBehind(true) }
-            onClosed = { blockBehind(false) }
+            // the tile the menu was opened from may be gone (rows rebuilt meanwhile): then the first favourite takes the focus
+            onClosed = { blockBehind(false); root.post { if (!dlg.isOpen && currentFocus?.isAttachedToWindow != true) { curRow = 0; animScroll(scroll, 0, false); toFav() } } }
         }
         root.addView(dlg, FrameLayout.LayoutParams(-1, -1))
         saver = SaverView(this, S).apply { visibility = View.GONE }
