@@ -165,8 +165,8 @@ class GlassDialog(ctx: Context, private val S: Float) : FrameLayout(ctx) {
                 if (closing) { closing = false; visibility = View.GONE; body.removeAllViews() }
             }.start()
             panel.animate().scaleX(0.96f).scaleY(0.96f).setDuration(200).setInterpolator(ease).start()
+            onClosed?.invoke()   // first: it lets the screen behind take focus again
             returnFocus?.requestFocus(); returnFocus = null
-            onClosed?.invoke()
             return
         }
         stack.lastOrNull()?.focus = focusedRow()
@@ -177,8 +177,8 @@ class GlassDialog(ctx: Context, private val S: Float) : FrameLayout(ctx) {
         post { post {
             if (picking && !isOpen) {
                 picking = false; stack.clear()
-                returnFocus?.requestFocus(); returnFocus = null
                 onClosed?.invoke()
+                returnFocus?.requestFocus(); returnFocus = null
             }
         } }
     }

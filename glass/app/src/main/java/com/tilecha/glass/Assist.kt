@@ -216,6 +216,8 @@ object AiSession {
     /** The device voice; [id] >= 0: when the device has no voice for the language (TV boxes without Russian), Gemini speaks. */
     private fun localSay(text: String, id: Int = -1) {
         val t = tts ?: run { if (id >= 0) geminiSay(text, id, false); return }
+        // the engine may have been installed after Glass started: bind again once
+        if (!ttsReady && !reloaded) { reloaded = true; reloadTts(); ui.postDelayed({ localSay(text, id) }, 2500); return }
         if (!ttsReady) { ui.postDelayed({ if (ttsReady) localSay(text, id) else if (id >= 0) geminiSay(text, id, false) }, 1500); return }
         val cyr = Regex("[а-яёіїєґА-ЯЁІЇЄҐ]").containsMatchIn(text)
         val uk = Regex("[іїєґІЇЄҐ]").containsMatchIn(text) || (lang() == "uk" && !Regex("[ыэъЫЭЪ]").containsMatchIn(text))

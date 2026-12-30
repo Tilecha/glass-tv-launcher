@@ -82,7 +82,7 @@ object Shell {
     @Synchronized fun install(ctx: Context, f: File): String? {
         repeat(2) {
             try {
-                val d = conn ?: Dadb.create("127.0.0.1", 5555, keys(ctx)).also { conn = it }
+                val d = conn ?: opened(ctx) ?: return "no adb link"
                 d.install(f, "-r", "-g"); return null
             } catch (e: Throwable) {
                 android.util.Log.w("Glass", "install ${f.name}", e)

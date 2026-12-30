@@ -254,6 +254,7 @@ class MainActivity : Activity() {
     private fun firstInstalled(item: Item) = item.pkgs.firstOrNull { installed(it) }
 
     private fun fillRows() {
+        lastFav = null   // it belongs to the rows being thrown away: focusing it left the user stuck on the search bar
         rows.removeAllViews(); tiles.removeAll { it.kind != Tile.Kind.CHIP && it.kind != Tile.Kind.BAR }
         // favourites
         val favs = favDefs.filter { firstInstalled(it) != null }
@@ -444,7 +445,9 @@ class MainActivity : Activity() {
         val target = if (row < 2) 0 else (rows.getChildAt(row)?.top ?: 0) - d(30)
         animScroll(scroll, maxOf(0, target), false)
     }
-    private fun toTop() { curRow = 0; animScroll(scroll, 0, false); (lastFav ?: firstFav)?.requestFocus() }
+    /** Focus to the favourite the user came from, if it is still on screen, else the first one. */
+    private fun toFav() { (lastFav?.takeIf { it.isAttachedToWindow } ?: firstFav)?.requestFocus() }
+    private fun toTop() { curRow = 0; animScroll(scroll, 0, false); toFav() }
 
     // ---------- actions ----------
     private fun launchPkg(pkg: String, from: View?, color: Int, label: String) {
@@ -1159,12 +1162,12 @@ class MainActivity : Activity() {
         when {
             f.kind == Tile.Kind.FAV && k == KeyEvent.KEYCODE_DPAD_UP -> { searchBar.requestFocus(); return true }
             f === searchBar -> when (k) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> { (lastFav ?: firstFav)?.requestFocus(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { toFav(); return true }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> { wxChip.requestFocus(); return true }
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP -> return true
             }
             f.kind == Tile.Kind.CHIP && f.parent === wxChip.parent -> when (k) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> { (lastFav ?: firstFav)?.requestFocus(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { toFav(); return true }
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (f === wxChip) { searchBar.requestFocus(); return true }
                 KeyEvent.KEYCODE_DPAD_UP -> return true
             }
